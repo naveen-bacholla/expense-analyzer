@@ -1,0 +1,796 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://expense-analyzer.local/schemas/analysis-response.schema.json",
+  "title": "AnalysisResponse",
+  "$defs": {
+    "CategoryResult": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ClassificationStatus"
+        },
+        "category": {
+          "anyOf": [
+            {
+              "enum": [
+                "Groceries",
+                "Dining & Coffee",
+                "Transport",
+                "Rent & Housing",
+                "Utilities",
+                "Subscriptions",
+                "Shopping",
+                "Health",
+                "Entertainment",
+                "Education",
+                "Travel",
+                "Personal Care",
+                "Gifts",
+                "Fees & Taxes",
+                "Other"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "purpose_hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Purpose Hint"
+        },
+        "mapping_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mapping Id"
+        },
+        "rejected_candidate_category": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rejected Candidate Category"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "title": "CategoryResult",
+      "type": "object"
+    },
+    "ClassificationStatus": {
+      "enum": [
+        "classified",
+        "provisional",
+        "unclassified",
+        "not_applicable",
+        "abstained"
+      ],
+      "title": "ClassificationStatus",
+      "type": "string"
+    },
+    "ConfidenceAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence_score": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confidence Score"
+        },
+        "is_calibrated": {
+          "default": false,
+          "title": "Is Calibrated",
+          "type": "boolean"
+        },
+        "evidence_strength": {
+          "$ref": "#/$defs/EvidenceStrength"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "evidence_strength"
+      ],
+      "title": "ConfidenceAssessment",
+      "type": "object"
+    },
+    "DuplicateAnalysis": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/DuplicateStatus"
+        },
+        "fingerprint": {
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "compared_candidates": {
+          "default": 0,
+          "title": "Compared Candidates",
+          "type": "integer"
+        },
+        "matches": {
+          "items": {
+            "$ref": "#/$defs/DuplicateMatch"
+          },
+          "title": "Matches",
+          "type": "array"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "fingerprint",
+        "reason"
+      ],
+      "title": "DuplicateAnalysis",
+      "type": "object"
+    },
+    "DuplicateMatch": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate_source_record_id": {
+          "title": "Candidate Source Record Id",
+          "type": "string"
+        },
+        "candidate_source_channel": {
+          "title": "Candidate Source Channel",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/DuplicateStatus"
+        },
+        "date_delta_days": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Delta Days"
+        },
+        "matched_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Matched Fields",
+          "type": "array"
+        },
+        "missing_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Fields",
+          "type": "array"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "candidate_source_record_id",
+        "candidate_source_channel",
+        "status",
+        "reason"
+      ],
+      "title": "DuplicateMatch",
+      "type": "object"
+    },
+    "DuplicateStatus": {
+      "enum": [
+        "unique",
+        "exact_duplicate",
+        "probable_duplicate",
+        "possible_cross_source_duplicate",
+        "insufficient_evidence"
+      ],
+      "title": "DuplicateStatus",
+      "type": "string"
+    },
+    "EvidenceItem": {
+      "additionalProperties": false,
+      "properties": {
+        "stage": {
+          "title": "Stage",
+          "type": "string"
+        },
+        "signal": {
+          "title": "Signal",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "verified": {
+          "default": true,
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stage",
+        "signal",
+        "detail",
+        "source"
+      ],
+      "title": "EvidenceItem",
+      "type": "object"
+    },
+    "EvidenceStrength": {
+      "enum": [
+        "strong",
+        "moderate",
+        "weak",
+        "none"
+      ],
+      "title": "EvidenceStrength",
+      "type": "string"
+    },
+    "GovernanceInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "writes_to_ledger": {
+          "const": false,
+          "default": false
+        },
+        "sends_telegram": {
+          "const": false,
+          "default": false
+        },
+        "auto_promotes_knowledge": {
+          "const": false,
+          "default": false
+        },
+        "uses_external_ai": {
+          "const": false,
+          "default": false
+        },
+        "final_decision_authority": {
+          "const": "n8n",
+          "default": "n8n"
+        }
+      },
+      "title": "GovernanceInfo",
+      "type": "object"
+    },
+    "MerchantResolution": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/MerchantResolutionStatus"
+        },
+        "canonical_merchant_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Canonical Merchant Id"
+        },
+        "display_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Display Name"
+        },
+        "normalized_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Normalized Name"
+        },
+        "resolution_method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolution Method"
+        },
+        "candidates": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Candidates",
+          "type": "array"
+        },
+        "is_generic_settlement_label": {
+          "default": false,
+          "title": "Is Generic Settlement Label",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "MerchantResolution",
+      "type": "object"
+    },
+    "MerchantResolutionStatus": {
+      "enum": [
+        "resolved_exact",
+        "resolved_alias",
+        "resolved_via_processor",
+        "resolved_heuristic",
+        "ambiguous",
+        "unresolved",
+        "not_applicable"
+      ],
+      "title": "MerchantResolutionStatus",
+      "type": "string"
+    },
+    "NormalizedSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "source_channel": {
+          "title": "Source Channel",
+          "type": "string"
+        },
+        "source_provider": {
+          "title": "Source Provider",
+          "type": "string"
+        },
+        "source_record_id": {
+          "title": "Source Record Id",
+          "type": "string"
+        },
+        "payment_direction": {
+          "title": "Payment Direction",
+          "type": "string"
+        },
+        "amount": {
+          "title": "Amount",
+          "type": "number"
+        },
+        "currency": {
+          "title": "Currency",
+          "type": "string"
+        },
+        "transaction_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transaction Date"
+        },
+        "transaction_time": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transaction Time"
+        },
+        "booking_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Booking Date"
+        },
+        "value_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value Date"
+        },
+        "effective_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective Date"
+        },
+        "date_source": {
+          "title": "Date Source",
+          "type": "string"
+        },
+        "payment_method": {
+          "title": "Payment Method",
+          "type": "string"
+        },
+        "counterparty_iban_masked": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Counterparty Iban Masked"
+        },
+        "description_masked": {
+          "title": "Description Masked",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_channel",
+        "source_provider",
+        "source_record_id",
+        "payment_direction",
+        "amount",
+        "currency",
+        "date_source",
+        "payment_method",
+        "description_masked"
+      ],
+      "title": "NormalizedSummary",
+      "type": "object"
+    },
+    "ProcessorResolution": {
+      "additionalProperties": false,
+      "properties": {
+        "detected": {
+          "default": false,
+          "title": "Detected",
+          "type": "boolean"
+        },
+        "processor_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Processor Id"
+        },
+        "processor_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Processor Name"
+        },
+        "is_collection_agency": {
+          "default": false,
+          "title": "Is Collection Agency",
+          "type": "boolean"
+        },
+        "is_remittance_service": {
+          "default": false,
+          "title": "Is Remittance Service",
+          "type": "boolean"
+        },
+        "evidence_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Note"
+        }
+      },
+      "title": "ProcessorResolution",
+      "type": "object"
+    },
+    "Recommendation": {
+      "enum": [
+        "accept_suggestion",
+        "request_clarification",
+        "flag_duplicate_review",
+        "exclude_non_expense",
+        "manual_review",
+        "abstain"
+      ],
+      "title": "Recommendation",
+      "type": "string"
+    },
+    "TransactionType": {
+      "enum": [
+        "expense",
+        "income",
+        "refund",
+        "reversal",
+        "own_transfer",
+        "third_party_transfer",
+        "bank_fee",
+        "cash_withdrawal",
+        "unknown"
+      ],
+      "title": "TransactionType",
+      "type": "string"
+    },
+    "TransactionTypeResult": {
+      "additionalProperties": false,
+      "properties": {
+        "transaction_type": {
+          "$ref": "#/$defs/TransactionType"
+        },
+        "rule_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rule Id"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "conflicting_signals": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Conflicting Signals",
+          "type": "array"
+        }
+      },
+      "required": [
+        "transaction_type",
+        "reason"
+      ],
+      "title": "TransactionTypeResult",
+      "type": "object"
+    },
+    "UnverifiedSuggestionNote": {
+      "additionalProperties": false,
+      "properties": {
+        "suggestion_id": {
+          "title": "Suggestion Id",
+          "type": "string"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "suggested_merchant_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Suggested Merchant Name"
+        },
+        "suggested_category": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Suggested Category"
+        },
+        "suggested_transaction_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransactionType"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rationale": {
+          "default": "",
+          "title": "Rationale",
+          "type": "string"
+        },
+        "used_for_decision": {
+          "const": false,
+          "default": false,
+          "title": "Used For Decision",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "suggestion_id",
+        "provider"
+      ],
+      "title": "UnverifiedSuggestionNote",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "default": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "engine_version": {
+      "default": "0.1.0",
+      "title": "Engine Version",
+      "type": "string"
+    },
+    "source_record_id": {
+      "title": "Source Record Id",
+      "type": "string"
+    },
+    "normalized": {
+      "$ref": "#/$defs/NormalizedSummary"
+    },
+    "processor": {
+      "$ref": "#/$defs/ProcessorResolution"
+    },
+    "merchant": {
+      "$ref": "#/$defs/MerchantResolution"
+    },
+    "transaction_type": {
+      "$ref": "#/$defs/TransactionTypeResult"
+    },
+    "classification": {
+      "$ref": "#/$defs/CategoryResult"
+    },
+    "duplicate": {
+      "$ref": "#/$defs/DuplicateAnalysis"
+    },
+    "confidence": {
+      "$ref": "#/$defs/ConfidenceAssessment"
+    },
+    "recommendation": {
+      "$ref": "#/$defs/Recommendation"
+    },
+    "explanation": {
+      "title": "Explanation",
+      "type": "string"
+    },
+    "evidence": {
+      "items": {
+        "$ref": "#/$defs/EvidenceItem"
+      },
+      "title": "Evidence",
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "unverified_suggestions": {
+      "items": {
+        "$ref": "#/$defs/UnverifiedSuggestionNote"
+      },
+      "title": "Unverified Suggestions",
+      "type": "array"
+    },
+    "governance": {
+      "$ref": "#/$defs/GovernanceInfo"
+    }
+  },
+  "required": [
+    "schema_version",
+    "engine_version",
+    "source_record_id",
+    "normalized",
+    "processor",
+    "merchant",
+    "transaction_type",
+    "classification",
+    "duplicate",
+    "confidence",
+    "recommendation",
+    "explanation",
+    "evidence",
+    "warnings",
+    "unverified_suggestions",
+    "governance"
+  ],
+  "type": "object"
+}

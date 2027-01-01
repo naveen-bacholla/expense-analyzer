@@ -1,0 +1,123 @@
+{
+  "id": "ardwbyxHIDgYQVOU",
+  "name": "WF-08 — AI Merchant Research (Provider-Independent)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "d564afba-25b4-45c2-988e-2c6a5c6ddaae",
+      "name": "Receive Merchant Research Request",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "46ecdd52-11bd-4529-b3b8-cd74be7b83f1",
+      "name": "Load Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "4fc9bcd2-1471-4f00-9322-ee01eecbf418",
+      "name": "Load Merchant Research Cache",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_MERCHANT_RESEARCH_TABLE_ID",
+          "cachedResultName": "merchant_research"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "c3fd1c1a-af1c-499b-9cb8-7bf87a01524d",
+      "name": "Research Eligibility, Cache Lookup and Policy Evaluator",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst req = $('Receive Merchant Research Request').first()?.json || {};\nconst settingsRows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\nconst cacheRows = $('Load Merchant Research Cache').all().map(i => i.json).filter(r => r && r.id != null);\n\nconst settings = {};\nfor (const r of settingsRows) settings[r.setting_key] = r.setting_value;\n\nconst aiEnabled = String(settings.ai_enabled || 'false').toLowerCase() === 'true';\nconst aiProvider = settings.ai_provider || 'Gemini';\nconst defaultCats = ['Groceries','Dining & Coffee','Dining','Transport','Rent & Housing','Utilities','Internet / Utilities','Mobile / Telecom','Subscriptions','Shopping','Health','Fitness','Entertainment','Education','Travel','Personal Care','Gifts','Fees & Taxes','Other'];\nconst allowedCategories = (() => {\n  try { return Array.from(new Set([...JSON.parse(settings.allowed_categories || '[]'), ...defaultCats])); }\n  catch (e) { return defaultCats; }\n})();\n\n// Strict privacy redaction: NEVER transmit IBANs, card numbers, account numbers, or KREF/MREF/CRED\nfunction redactForExternal(s) {\n  if (!s) return '';\n  return String(s)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, '[REDACTED_IBAN]')\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{8,20}\\d|\\*[\\*\\s\\d]{8,20}\\d)/gi, '$1[REDACTED_CARD]')\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, '[REDACTED_CARD]')\n    .replace(/(Vertr-?Kontonr\\.?\\s*|Kontonr\\.?\\s*|Beitragsnr\\.?\\s*|Kunden-?Nr\\.?\\s*|KREF:|MREF:|CRED:)[^\\s|;,]+/gi, '$1[REDACTED]')\n    .replace(/\\b\\d{8,20}\\b/g, '[REDACTED_NUMBER]');\n}\n\nfunction normalizeMerchant(s) {\n  return String(s || '')\n    .toLowerCase()\n    .replace(/\\b(gmbh|gmb\\s*h|ag|kg|ohg|ug|e\\.v\\.|se|s\\.a\\.|s\\.a\\.r\\.l\\.|ltd|llc|inc|co\\.?|mbh|fil\\.?\\s*\\d*|gir\\s*\\d*)\\b/g, ' ')\n    .replace(/[^a-z0-9äöüß\\s&.-]/g, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction generateMerchantVariants(extracted, rawCp, desc) {\n  const variants = new Set();\n  const add = (v) => {\n    const n = normalizeMerchant(v);\n    if (n && n.length >= 2) variants.add(n);\n  };\n  add(extracted);\n  add(rawCp);\n\n  const combined = [extracted, desc].filter(Boolean).join(' ');\n  const pspPatterns = [\n    /(?:paypal|sumup|klarna|stripe|adyen)\\s*[*\\.\\s]+([a-z0-9äöüß][a-z0-9äöüß\\s.&\\-]{2,35})(?=\\/\\/|\\s+\\d{2}-\\d{2}-\\d{4}|$)/gi,\n    /(?:einzug\\s+f(?:ü|ue)r|im\\s+auftrag\\s+von)\\s+([^\\/|;]{3,45})/gi\n  ];\n  for (const p of pspPatterns) {\n    let m;\n    while ((m = p.exec(combined)) !== null) {\n      if (m[1]) add(m[1]);\n    }\n  }\n\n  for (const v of Array.from(variants)) {\n    if (/^v+oi(technolo|technology|scooter)?$/.test(v.replace(/\\s+/g, ''))) {\n      variants.add('voi');\n      variants.add('voi technology');\n    }\n    if (v.includes('technolo') && !v.includes('technology')) {\n      variants.add(v.replace('technolo', 'technology'));\n    }\n    const firstToken = v.split(' ')[0];\n    if (firstToken && firstToken.length >= 4 && !/^(paypal|sumup|klarna|stripe|adyen|abrechnung|karte|deutsche|bank|finion|einzug|sepa)$/.test(firstToken)) {\n      variants.add(firstToken);\n    }\n  }\n  return Array.from(variants);\n}\n\nconst rawCp = String(req.counterparty_name || '').trim();\nconst extractedMerchant = String(req.extracted_merchant || req.merchant_name || rawCp || '').trim();\nconst desc = String(req.description || '').trim();\nconst direction = (req.payment_direction || 'debit').toLowerCase();\nconst paymentMethod = String(req.payment_method || 'unknown').toLowerCase();\nconst amount = req.amount != null ? Math.abs(Number(req.amount)) : null;\nconst currency = (req.currency || 'EUR').toUpperCase();\nconst merchantNorm = normalizeMerchant(extractedMerchant);\nconst variants = generateMerchantVariants(extractedMerchant, rawCp, desc);\n\nconst hasBusinessSuffix = /\\b(gmbh|gmb\\s*h|ag|kg|ohg|ug|e\\.v\\.|se|ltd|llc|inc|co\\.?|markt|market|shop|store|cafe|restaurant|apotheke|fitness|club|online|tech|technolo|food|barbershop|döner|doner|kebab|bäckerei|baeckerei|hotel|bahn|reisen|service|services|media|energy|strom|gas|telecom|mobil|verlag|autohaus|tanken|tankstelle|bauhaus|drogerie|kiosk|automat|remitly|paypal|sumup|klarna|stripe|adyen|uber|voi)\\b/i.test(extractedMerchant + ' ' + rawCp + ' ' + desc);\nconst looksLikePersonName = /^[A-Za-zÄÖÜäöüß\\-]{2,20}\\s+[A-Za-zÄÖÜäöüß\\-]{2,20}(?:\\s+[A-Za-zÄÖÜäöüß\\-]{2,20})?$/.test(extractedMerchant) && !hasBusinessSuffix;\nconst isP2PTransfer = /sepa[\\s_]*transfer|überweisung|ueberweisung|p2p/i.test(paymentMethod + ' ' + desc) && looksLikePersonName;\nconst isGenericOnly = !merchantNorm || /^(abrechnung karte|kartenzahlung|kartenumsatz|lastschrift|sepa|überweisung|ueberweisung|paypal|sumup|klarna|stripe|adyen|geldautomat|unknown|other)$/.test(merchantNorm);\nconst isAmbiguousCredit = direction === 'credit' && !req.is_refund && !req.is_income;\nconst isOwnTransferSuspect = Boolean(req.is_own_transfer);\nconst isAtmCash = paymentMethod === 'atm_cash';\n\nif (isP2PTransfer || isAmbiguousCredit || isOwnTransferSuspect || isAtmCash || isGenericOnly) {\n  const skipReason = isP2PTransfer\n    ? 'Person-to-person SEPA transfer — external merchant research is skipped; requires direct user clarification.'\n    : isAmbiguousCredit\n      ? 'Ambiguous incoming credit — cannot be auto-classified by merchant research; requires user clarification.'\n      : isOwnTransferSuspect\n        ? 'Potential own-account transfer — requires explicit verification.'\n        : isAtmCash\n          ? 'ATM cash withdrawal — purchase purpose cannot be established by research.'\n          : 'Generic or missing merchant descriptor without an identifiable underlying business.';\n\n  return [{\n    json: {\n      eligible_for_research: false,\n      cache_hit: false,\n      research_executed: false,\n      action: 'request_clarification',\n      decision_status: isP2PTransfer ? 'skipped_non_merchant_p2p' : 'insufficient_evidence',\n      merchant_name: extractedMerchant || rawCp || 'Unknown',\n      normalized_merchant_name: merchantNorm,\n      variants,\n      suggested_category: direction === 'credit' ? 'Income' : 'Other',\n      calibrated_confidence: 20,\n      what_established: 'No commercial merchant research performed.',\n      what_uncertain: skipReason,\n      classification_explanation: skipReason,\n      source_urls: [],\n      source_type: 'none',\n      should_cache: false\n    }\n  }];\n}\n\nconst nowMs = Date.now();\nconst MAX_CACHE_AGE_MS = 180 * 86400000;\nlet cachedMatch = null;\nfor (const row of cacheRows) {\n  const rowNorm = normalizeMerchant(row.normalized_merchant_name || row.merchant_name);\n  const rowAliases = (() => { const raw = String(row.merchant_aliases || '').trim(); if (!raw) return []; if (raw.startsWith('[')) { try { const arr = JSON.parse(raw); if (Array.isArray(arr)) return arr.map(a => normalizeMerchant(a)).filter(Boolean); } catch (e) {} } return raw.split(',').map(a => normalizeMerchant(a)).filter(Boolean); })();\n  const allKeys = new Set([rowNorm, ...rowAliases].filter(Boolean));\n  const hit = variants.some(v => allKeys.has(v));\n  if (!hit) continue;\n\n  const rDate = row.research_date ? Date.parse(row.research_date) : 0;\n  const isFresh = !rDate || (nowMs - rDate) <= MAX_CACHE_AGE_MS;\n  if (row.user_confirmed === true || (isFresh && (row.decision_status === 'verified_auto_eligible' || row.decision_status === 'user_confirmed'))) {\n    cachedMatch = row;\n    break;\n  }\n}\n\nfunction evaluateEvidencePolicy(res, isUserConfirmedCache) {\n  const srcType = String(res.source_type || 'none').toLowerCase();\n  const srcUrls = Array.isArray(res.source_urls) ? res.source_urls.filter(u => /^https?:\\/\\//i.test(String(u))) : [];\n  const supporting = Array.isArray(res.supporting_evidence) ? res.supporting_evidence : [];\n  const conflicting = Array.isArray(res.conflicting_evidence) ? res.conflicting_evidence : [];\n  const rawConf = Math.max(0, Math.min(100, Number(res.model_confidence ?? res.confidence_score ?? 0)));\n  const idVerified = Boolean(res.merchant_identity_verified ?? (srcUrls.length > 0 || isUserConfirmedCache));\n  const txCorroborated = Boolean(res.transaction_corroborated);\n  const category = allowedCategories.includes(res.suggested_category) ? res.suggested_category : 'Other';\n\n  let ceiling = 45;\n  if (isUserConfirmedCache || srcType === 'user_confirmed') ceiling = 96;\n  else if (srcType === 'official_website' && srcUrls.length >= 2) ceiling = 95;\n  else if (srcType === 'official_website' && srcUrls.length >= 1) ceiling = 92;\n  else if (srcType === 'business_register' && srcUrls.length >= 1) ceiling = 88;\n  else if (srcType === 'business_directory' && srcUrls.length >= 1) ceiling = 82;\n  else if (srcType === 'credible_other' && srcUrls.length >= 1) ceiling = 72;\n\n  let calibrated = Math.min(rawConf, ceiling);\n  const policyNotes = [];\n\n  if (!idVerified) {\n    calibrated = Math.min(calibrated, 55);\n    policyNotes.push('Merchant identity is not reliably verified.');\n  }\n  if (!txCorroborated && !isUserConfirmedCache) {\n    calibrated = Math.min(calibrated, 84);\n    policyNotes.push('Company identity alone is insufficient for auto-classification without corroborating transaction evidence.');\n  }\n  if (conflicting.length > 0) {\n    calibrated = Math.min(calibrated, 55);\n    policyNotes.push('Conflicting evidence detected: ' + conflicting.join('; '));\n  }\n\n  let action = 'request_clarification';\n  let decisionStatus = 'insufficient_evidence';\n\n  if (conflicting.length > 0) {\n    action = 'request_clarification';\n    decisionStatus = 'conflicting_evidence';\n  } else if (calibrated >= 90 && idVerified && (txCorroborated || isUserConfirmedCache) && category !== 'Other') {\n    action = 'auto_classify';\n    decisionStatus = isUserConfirmedCache ? 'user_confirmed' : 'verified_auto_eligible';\n  } else if (calibrated >= 70 && isUserConfirmedCache && idVerified && category !== 'Other') {\n    action = 'auto_classify';\n    decisionStatus = 'user_confirmed';\n  } else if (calibrated >= 70) {\n    action = 'request_clarification';\n    decisionStatus = 'needs_clarification';\n  } else {\n    action = 'request_clarification';\n    decisionStatus = 'insufficient_evidence';\n  }\n\n  return {\n    action,\n    decision_status: decisionStatus,\n    suggested_category: category,\n    calibrated_confidence: Math.round(calibrated),\n    merchant_name: res.merchant_name || extractedMerchant,\n    normalized_merchant_name: normalizeMerchant(res.merchant_name || extractedMerchant),\n    merchant_aliases: Array.isArray(res.merchant_aliases) ? res.merchant_aliases.join(', ') : String(res.merchant_aliases || variants.join(', ')),\n    business_description: res.business_description || '',\n    supporting_evidence: supporting,\n    conflicting_evidence: conflicting,\n    source_urls: srcUrls,\n    source_type: srcType,\n    what_established: res.what_established || res.business_description || 'Limited information established.',\n    what_uncertain: res.what_uncertain || (policyNotes.length ? policyNotes.join(' ') : (action === 'auto_classify' ? 'None — identity, business activity, and transaction details agree.' : 'Specific transaction purpose requires user confirmation.')),\n    classification_explanation: [res.classification_explanation || '', ...policyNotes].filter(Boolean).join(' ')\n  };\n}\n\nif (cachedMatch) {\n  let cachedEvidence = [], cachedUrls = [];\n  try { cachedEvidence = JSON.parse(cachedMatch.supporting_evidence || '[]'); } catch (e) {}\n  try { cachedUrls = JSON.parse(cachedMatch.source_urls || '[]'); } catch (e) {}\n\n  const txCorroborated = Boolean(\n    cachedMatch.user_confirmed === true ||\n    (direction === 'debit' && (paymentMethod === 'card' || paymentMethod === 'direct_debit'))\n  );\n  const evaluated = evaluateEvidencePolicy({\n    merchant_name: cachedMatch.merchant_name,\n    merchant_aliases: cachedMatch.merchant_aliases,\n    merchant_identity_verified: true,\n    business_description: cachedMatch.business_description,\n    suggested_category: cachedMatch.suggested_category,\n    transaction_corroborated: txCorroborated,\n    supporting_evidence: cachedEvidence,\n    conflicting_evidence: [],\n    source_urls: cachedUrls,\n    source_type: cachedMatch.source_type,\n    confidence_score: Number(cachedMatch.confidence_score || 0),\n    what_established: cachedMatch.business_description,\n    what_uncertain: txCorroborated ? '' : 'Cached business profile exists, but transaction details do not confirm exact purchase purpose.',\n    classification_explanation: cachedMatch.classification_explanation\n  }, Boolean(cachedMatch.user_confirmed));\n\n  return [{\n    json: {\n      eligible_for_research: true,\n      cache_hit: true,\n      cache_record_id: cachedMatch.id,\n      user_confirmed: Boolean(cachedMatch.user_confirmed),\n      research_executed: false,\n      should_cache: false,\n      ...evaluated\n    }\n  }];\n}\n\nconst sanitizedInput = {\n  extracted_merchant: redactForExternal(extractedMerchant),\n  merchant_variants: variants,\n  description_sanitized: redactForExternal(desc),\n  amount,\n  currency,\n  payment_direction: direction,\n  payment_method: paymentMethod,\n  transaction_date: req.transaction_date || null,\n  allowed_categories: allowedCategories\n};\n\nconst researchPrompt = {\n  system: [\n    'You are an evidence-based merchant researcher for a personal Expense Analyzer.',\n    'Follow this strict research priority: (1) Official merchant website, (2) Official company register / Impressum, (3) Reputable business directories, (4) Other credible sources.',\n    'CRITICAL RULES:',\n    '1. Distinguish Merchant Identity (who received money), Business Activity (what the company provides), and Transaction Purpose (what this specific payment likely represents).',\n    '2. NEVER assume a search result matches merely because the name looks similar. Verify location/country (Germany/EU) and context.',\n    '3. NEVER claim to know the exact item/journey purchased merely from the company description.',\n    '4. Always cite real source URLs and classify source_type accurately.',\n    '5. Flag any conflicting evidence if the payment amount/descriptor conflicts with the company business.'\n  ].join('\\n'),\n  user: JSON.stringify({\n    task: 'Research this merchant and evaluate whether the transaction evidence supports a category.',\n    input: sanitizedInput,\n    required_json_schema: {\n      merchant_name: 'string',\n      merchant_aliases: ['string'],\n      merchant_identity_verified: 'boolean',\n      business_description: 'string',\n      suggested_category: 'string (from allowed_categories)',\n      transaction_corroborated: 'boolean',\n      supporting_evidence: ['string'],\n      conflicting_evidence: ['string'],\n      source_urls: ['https://...'],\n      source_type: 'official_website | business_register | business_directory | credible_other | none',\n      model_confidence: 'number (0-100)',\n      what_established: 'string',\n      what_uncertain: 'string',\n      classification_explanation: 'string'\n    }\n  })\n};\n\nif (req.testProviderResearchInput) {\n  const evaluated = evaluateEvidencePolicy(req.testProviderResearchInput, false);\n  return [{\n    json: {\n      eligible_for_research: true,\n      cache_hit: false,\n      research_executed: false,\n      test_mode: true,\n      provider_used: 'policy_verification_test',\n      sanitized_input: sanitizedInput,\n      research_prompt: researchPrompt,\n      should_cache: false,\n      ...evaluated\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    eligible_for_research: true,\n    cache_hit: false,\n    research_executed: false,\n    action: 'request_clarification',\n    decision_status: 'awaiting_ai_search_credential',\n    merchant_name: extractedMerchant,\n    normalized_merchant_name: merchantNorm,\n    merchant_aliases: variants.join(', '),\n    suggested_category: 'Other',\n    calibrated_confidence: 20,\n    what_established: 'Extracted merchant \"' + extractedMerchant + '\", but no cached research record exists and external AI/web search is not yet connected.',\n    what_uncertain: 'Merchant business activity and transaction purpose require either user clarification or an approved AI/search credential (' + aiProvider + ').',\n    classification_explanation: 'External AI merchant research is safely disabled until an AI/search credential is configured and approved.',\n    source_urls: [],\n    source_type: 'none',\n    provider_used: 'none_credential_missing',\n    ai_enabled: aiEnabled,\n    sanitized_input: sanitizedInput,\n    research_prompt: researchPrompt,\n    should_cache: false\n  }\n}];"
+      }
+    }
+  ],
+  "connections": {
+    "Receive Merchant Research Request": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "node": "Load Merchant Research Cache",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Merchant Research Cache": {
+      "main": [
+        [
+          {
+            "node": "Research Eligibility, Cache Lookup and Policy Evaluator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "bxArCa18NQexY3SX",
+    "timezone": "Europe/Berlin"
+  },
+  "pinData": {}
+}

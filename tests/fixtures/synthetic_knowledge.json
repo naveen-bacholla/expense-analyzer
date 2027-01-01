@@ -1,0 +1,229 @@
+{
+  "merchant_aliases": [
+    {
+      "alias_id": "al-001",
+      "canonical_merchant_id": "m-freshmart",
+      "canonical_name": "FreshMart",
+      "alias_pattern": "freshmart",
+      "match_type": "contains",
+      "verified": true
+    },
+    {
+      "alias_id": "al-002",
+      "canonical_merchant_id": "m-freshmart",
+      "canonical_name": "FreshMart",
+      "alias_pattern": "fresh mart",
+      "match_type": "contains",
+      "verified": true
+    },
+    {
+      "alias_id": "al-003",
+      "canonical_merchant_id": "m-nordgrocer",
+      "canonical_name": "NordGrocer",
+      "alias_pattern": "nordgrocer",
+      "match_type": "contains",
+      "verified": true
+    },
+    {
+      "alias_id": "al-004",
+      "canonical_merchant_id": "m-scootygo",
+      "canonical_name": "ScootyGo Mobility",
+      "alias_pattern": "scootygo",
+      "match_type": "contains",
+      "verified": true
+    },
+    {
+      "alias_id": "al-005",
+      "canonical_merchant_id": "m-fitclub",
+      "canonical_name": "FitClub Sample",
+      "alias_pattern": "fitclub",
+      "match_type": "contains",
+      "verified": true
+    },
+    {
+      "alias_id": "al-006",
+      "canonical_merchant_id": "m-badcat",
+      "canonical_name": "BadCat Store",
+      "alias_pattern": "badcat",
+      "match_type": "contains",
+      "verified": true
+    },
+    {
+      "alias_id": "al-007",
+      "canonical_merchant_id": "m-duala",
+      "canonical_name": "AlphaCafe",
+      "alias_pattern": "sharedbrand",
+      "match_type": "contains",
+      "verified": true
+    },
+    {
+      "alias_id": "al-008",
+      "canonical_merchant_id": "m-dualb",
+      "canonical_name": "AlphaShop",
+      "alias_pattern": "sharedbrand",
+      "match_type": "contains",
+      "verified": true
+    },
+    {
+      "alias_id": "al-009",
+      "canonical_merchant_id": "m-unverified-alias",
+      "canonical_name": "FakeUnverified",
+      "alias_pattern": "unverifiedshop",
+      "match_type": "contains",
+      "verified": false
+    }
+  ],
+  "merchant_category_mappings": [
+    {
+      "mapping_id": "cm-001",
+      "canonical_merchant_id": "m-freshmart",
+      "canonical_name": "FreshMart",
+      "category": "Groceries",
+      "default_purpose": "Groceries",
+      "verified": true
+    },
+    {
+      "mapping_id": "cm-002",
+      "canonical_merchant_id": "m-nordgrocer",
+      "canonical_name": "NordGrocer",
+      "category": "Groceries",
+      "default_purpose": "Groceries",
+      "verified": true
+    },
+    {
+      "mapping_id": "cm-003",
+      "canonical_merchant_id": "m-scootygo",
+      "canonical_name": "ScootyGo Mobility",
+      "category": "Transport",
+      "default_purpose": "Scooter ride",
+      "verified": true
+    },
+    {
+      "mapping_id": "cm-004",
+      "canonical_merchant_id": "m-fitclub",
+      "canonical_name": "FitClub Sample",
+      "category": "Health",
+      "default_purpose": "Gym membership",
+      "verified": true
+    },
+    {
+      "mapping_id": "cm-005",
+      "canonical_merchant_id": "m-badcat",
+      "canonical_name": "BadCat Store",
+      "category": "InventedLuxuryCategory",
+      "default_purpose": "Invalid category test",
+      "verified": true
+    },
+    {
+      "mapping_id": "cm-006",
+      "canonical_merchant_id": "m-unverified-alias",
+      "canonical_name": "FakeUnverified",
+      "category": "Shopping",
+      "default_purpose": "Should be ignored",
+      "verified": false
+    }
+  ],
+  "transaction_type_mappings": [
+    {
+      "mapping_id": "tm-001",
+      "name": "Reversal",
+      "pattern": "\\b(storno|stornierung|reversal|chargeback|rueckbuchung)\\b",
+      "match_type": "regex",
+      "direction_filter": "any",
+      "transaction_type": "reversal",
+      "priority": 100
+    },
+    {
+      "mapping_id": "tm-002",
+      "name": "Refund",
+      "pattern": "\\b(refund|erstattung|rueckerstattung|retoure)\\b",
+      "match_type": "regex",
+      "direction_filter": "credit",
+      "transaction_type": "refund",
+      "priority": 95
+    },
+    {
+      "mapping_id": "tm-003",
+      "name": "ATM",
+      "pattern": "\\b(atm|geldautomat|bargeldauszahlung|cash\\s+withdrawal)\\b",
+      "match_type": "regex",
+      "direction_filter": "debit",
+      "transaction_type": "cash_withdrawal",
+      "priority": 92
+    },
+    {
+      "mapping_id": "tm-004",
+      "name": "Bank Fee",
+      "pattern": "\\b(kontofuehrung|kontoabschluss|entgeltabrechnung|bank\\s+fee|service\\s+fee)\\b",
+      "match_type": "regex",
+      "direction_filter": "debit",
+      "transaction_type": "bank_fee",
+      "priority": 90
+    },
+    {
+      "mapping_id": "tm-005",
+      "name": "Salary",
+      "pattern": "\\b(gehalt|lohn|salary|payroll|stipendium)\\b",
+      "match_type": "regex",
+      "direction_filter": "credit",
+      "transaction_type": "income",
+      "priority": 88
+    }
+  ],
+  "processor_relationships": [
+    {
+      "processor_id": "proc-payone",
+      "processor_name": "PAYONE GmbH",
+      "descriptor_patterns": [
+        "\\bpayone\\b"
+      ],
+      "extraction_patterns": [
+        "^([A-Za-z0-9\u00c4\u00d6\u00dc\u00e4\u00f6\u00fc\u00df&.\\- ]{2,40}?)\\s+dankt\\s+f(?:\u00fc|ue)r\\s+deinen\\s+einkauf"
+      ]
+    },
+    {
+      "processor_id": "proc-paypal",
+      "processor_name": "PayPal",
+      "descriptor_patterns": [
+        "\\bpaypal\\b"
+      ],
+      "extraction_patterns": [
+        "paypal\\s*[.*\\s]+([A-Za-z0-9\u00c4\u00d6\u00dc\u00e4\u00f6\u00fc\u00df&.\\- ]{2,40}?)(?://|/|$)"
+      ]
+    },
+    {
+      "processor_id": "proc-finion",
+      "processor_name": "Finion Capital GmbH",
+      "descriptor_patterns": [
+        "\\bfinion\\s+capital\\b"
+      ],
+      "extraction_patterns": [
+        "(?:einzug\\s+f(?:\u00fc|ue)r|im\\s+auftrag\\s+von)\\s+([^/|;]{3,50})"
+      ],
+      "is_collection_agency": true
+    },
+    {
+      "processor_id": "proc-remitflow",
+      "processor_name": "RemitFlow",
+      "descriptor_patterns": [
+        "\\bremitflow\\b"
+      ],
+      "extraction_patterns": [],
+      "is_remittance_service": true
+    }
+  ],
+  "unverified_ai_suggestions": [
+    {
+      "suggestion_id": "ai-unv-001",
+      "merchant_key": "mysteryshop",
+      "suggested_merchant_name": "MysteryShop GmbH",
+      "suggested_category": "Shopping",
+      "suggested_transaction_type": "expense",
+      "rationale": "Unverified suggestion \u2014 informational only."
+    }
+  ],
+  "own_account_aliases": [
+    "own savings account",
+    "demo owner"
+  ]
+}

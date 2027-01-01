@@ -1,0 +1,463 @@
+{
+  "id": "xTPK0SNha3LhcIji",
+  "name": "WF-05B — Weekly Budget Monitor",
+  "active": false,
+  "nodes": [
+    {
+      "id": "90432c20-3b53-4210-b5c7-26b57c870ad2",
+      "name": "Receive Budget Request",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "f2bfa07c-a014-4570-935a-32ef9ee577f7",
+      "name": "Load Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        272,
+        128
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "031fcc2e-b29c-4fdd-a6b9-8ab179b6e125",
+      "name": "Load Transactions",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        496,
+        128
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID",
+          "cachedResultName": "transactions"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "b898d96e-10f9-4ed2-a087-e30f665d6ce3",
+      "name": "Calculate Weekly Budget and Alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        128
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst req = $('Receive Budget Request').first()?.json || {};\nconst settingsRows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\nconst txRows = $('Load Transactions').all().map(i => i.json).filter(r => r && r.id != null && r.review_status !== 'duplicate');\n\n\n// Split payments: count only the owner's share of a split expense.\nlet splitShares = {};\ntry { const ss = $('Load Split Shares').first()?.json; if (ss && ss.shares) splitShares = ss.shares; } catch (e) {}\nconst splitInfo = (t) => { const sh = splitShares[String(t.id)]; return (sh && t.flow_type === 'expense') ? sh : null; };\nconst settings = {};\nfor (const r of settingsRows) settings[r.setting_key] = r.setting_value;\n\nconst baseCurrency = (settings.base_currency || 'EUR').toUpperCase();\nconst warnPct = Number(settings.budget_warn_pct || 80);\nconst critPct = Number(settings.budget_critical_pct || 100);\nconst refundMode = (settings.refund_mode || 'separate').toLowerCase();\nconst dryRun = req.dry_run != null ? Boolean(req.dry_run) : (String(settings.dry_run_telegram || 'true').toLowerCase() === 'true');\nconst chatId = req.chat_id || settings.authorized_telegram_chat_id || '';\n\nconst budgetRaw = String(settings.weekly_budget_limit || '').trim();\nconst budgetLimit = budgetRaw !== '' && !isNaN(Number(budgetRaw)) && Number(budgetRaw) > 0 ? Number(budgetRaw) : null;\n\nfunction getIsoWeekFromYmd(dateStr) {\n  if (!dateStr || !/^\\d{4}-\\d{2}-\\d{2}$/.test(dateStr)) return '';\n  const [y, m, d] = dateStr.split('-').map(Number);\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  const dayNum = dt.getUTCDay() || 7;\n  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);\n  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));\n  const weekNo = Math.ceil((((dt - yearStart) / 86400000) + 1) / 7);\n  return dt.getUTCFullYear() + '-W' + String(weekNo).padStart(2, '0');\n}\n\nconst maskSensitive = (str) => {\n  if (!str) return '';\n  return String(str)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, (m) => {\n      const c = m.replace(/\\s+/g, '');\n      return c.slice(0, 4) + ' **** **** **** ' + c.slice(-4);\n    })\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{10,20}\\d)/gi, (_, pfx, num) => pfx + '**** **** **** ' + num.replace(/\\D/g, '').slice(-4))\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return d.length >= 13 ? ('**** **** **** ' + d.slice(-4)) : m;\n    });\n};\n\nconst escapeHtml = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst todayIso = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });\nconst targetWeek = req.iso_week || req.trigger_tx?.iso_week || getIsoWeekFromYmd(todayIso);\n\n// Always bucket by transaction_date (primary date), never substituting booking_date when transaction_date exists\nconst txWeekOf = (t) => {\n  const primaryDate = String(t.transaction_date || t.effective_date || t.booking_date || '');\n  return /^\\d{4}-\\d{2}-\\d{2}$/.test(primaryDate) ? getIsoWeekFromYmd(primaryDate) : (t.iso_week || '');\n};\n\nconst weekTx = txRows.filter(t => txWeekOf(t) === targetWeek);\n\nlet confirmedExpenses = 0;\nlet pendingPotentialExpenses = 0;\nlet pendingCount = 0;\nlet weeklyRefunds = 0;\nlet weeklyIncome = 0;\nlet weeklyTransfers = 0;\nlet foreignUnsettledCount = 0;\n\n// Food budget: only confirmed groceries and eating-out expenses.\nconst FOOD_BUDGET_CATEGORIES = ['groceries','dining & coffee','dining','eating out','food & dining'];\nconst isFoodBudgetCategory = (c) => FOOD_BUDGET_CATEGORIES.includes(String(c || '').trim().toLowerCase());\nconst isFoodBudgetTx = (t) => {\n  if (!t || t.review_status === 'duplicate') return false;\n  if (t.review_status !== 'auto_categorized' && t.review_status !== 'user_confirmed') return false;\n  if (t.flow_type !== 'expense' || !isFoodBudgetCategory(t.final_category)) return false;\n  if (String(t.payment_direction || 'debit').toLowerCase() === 'credit') return false;\n  if ([t.is_own_transfer,t.is_income,t.is_refund].some(v => v === true || v === 1 || v === '1' || v === 'true')) return false;\n  if (t.source_channel === 'gmail' && !String(t.extracted_merchant || t.counterparty_name || '').trim() && /DB InfoServices/i.test(String(t.description || ''))) return false;\n  return true;\n};\n\nconst foodBudgetAmount = (t) => {\n  const base = (String(t.currency || baseCurrency).toUpperCase() === baseCurrency)\n    ? Math.abs(Number(t.amount || 0))\n    : (t.amount_base != null ? Math.abs(Number(t.amount_base)) : null);\n  if (base == null) return null;\n  return splitInfo(t) ? Math.abs(Number(splitInfo(t).own_share || 0)) : base;\n};\nlet monthlyFoodExpenses = 0;\nlet monthlyFoodRefunds = 0;\nconst foodRefund = (t) => (t.flow_type === 'refund' || t.is_refund) && isFoodBudgetCategory(t.final_category) && t.review_status !== 'duplicate';\nfor (const t of txRows) {\n  if (t.review_status === 'duplicate') continue;\n  const d = String(t.transaction_date || t.effective_date || t.booking_date || '').slice(0, 10);\n  if (d.slice(0, 7) !== todayIso.slice(0, 7)) continue;\n  const a = foodBudgetAmount(t);\n  if (a == null) continue;\n  if (isFoodBudgetTx(t)) monthlyFoodExpenses += a;\n  else if (foodRefund(t)) monthlyFoodRefunds += a;\n}\nfor (const t of weekTx) {\n  if (t.review_status === 'duplicate') continue;\n  const amt = (String(t.currency || baseCurrency).toUpperCase() === baseCurrency)\n    ? Math.abs(Number(t.amount || 0))\n    : (t.amount_base != null ? Math.abs(Number(t.amount_base)) : null);\n\n  if (t.flow_type === 'own_transfer' || t.is_own_transfer) {\n    if (amt != null) weeklyTransfers += amt;\n    continue;\n  }\n  if (t.flow_type === 'income' || t.is_income) {\n    if (amt != null) weeklyIncome += amt;\n    continue;\n  }\n  if (t.flow_type === 'refund' || t.is_refund) {\n    if (amt != null && foodRefund(t)) weeklyRefunds += amt;\n    continue;\n  }\n  if (isFoodBudgetTx(t)) {\n    if (amt != null) confirmedExpenses += foodBudgetAmount(t);\n    else foreignUnsettledCount++;\n  }\n  // Pending and uncategorized payments do not count until confirmed as food.\n}\n\nconfirmedExpenses = Math.round(confirmedExpenses * 100) / 100;\npendingPotentialExpenses = Math.round(pendingPotentialExpenses * 100) / 100;\nweeklyRefunds = Math.round(weeklyRefunds * 100) / 100;\nweeklyIncome = Math.round(weeklyIncome * 100) / 100;\nweeklyTransfers = Math.round(weeklyTransfers * 100) / 100;\n\nconst effectiveBudgetSpend = refundMode === 'net'\n  ? Math.max(0, Math.round((confirmedExpenses - weeklyRefunds) * 100) / 100)\n  : confirmedExpenses;\n\nlet remainingConfirmed = null;\nlet remainingAfterPending = null;\nlet pctUsed = null;\nlet alertLevel = 'unconfigured';\nconst triggerTx = req.trigger_tx || null;\nconst storedTrigger = triggerTx && triggerTx.id != null ? txRows.find(t => String(t.id) === String(triggerTx.id)) : null;\nconst triggerIsFood = !triggerTx || (storedTrigger ? isFoodBudgetTx(storedTrigger) : isFoodBudgetCategory(triggerTx.final_category));\nlet alertCrossed = false;\nlet shouldUpdateAlertState = false;\n\nconst prevWeek = settings.budget_last_alert_week || '';\nconst prevLevel = prevWeek === targetWeek ? (settings.budget_last_alert_level || 'none') : 'none';\nconst rank = { none: 0, normal: 0, warning: 1, critical: 2 };\n\nif (budgetLimit != null) {\n  remainingConfirmed = Math.round((budgetLimit - effectiveBudgetSpend) * 100) / 100;\n  remainingAfterPending = Math.round((budgetLimit - effectiveBudgetSpend - pendingPotentialExpenses) * 100) / 100;\n  pctUsed = Math.round((effectiveBudgetSpend / budgetLimit) * 1000) / 10;\n\n  if (pctUsed >= critPct) alertLevel = 'critical';\n  else if (pctUsed >= warnPct) alertLevel = 'warning';\n  else alertLevel = 'normal';\n\n  if (rank[alertLevel] > rank[prevLevel]) {\n    alertCrossed = true;\n    shouldUpdateAlertState = true;\n  } else if (prevWeek !== targetWeek && alertLevel !== 'normal') {\n    alertCrossed = true;\n    shouldUpdateAlertState = true;\n  }\n}\n\n// A non-food or pending transaction must not trigger a budget alert.\nif (!triggerIsFood) {\n  alertCrossed = false;\n  shouldUpdateAlertState = false;\n}\n\nconst fmt = (n) => (n == null ? 'N/A' : '€' + Number(n).toFixed(2));\nconst lines = [];\nif (req.trigger_tx && req.trigger_tx.amount != null) {\n  lines.push('Expense recorded: ' + fmt(req.trigger_tx.amount));\n  lines.push('Category: ' + (req.trigger_tx.final_category || req.trigger_tx.category || 'Uncategorized'));\n  if (req.trigger_tx.counterparty_name) lines.push('Merchant: ' + maskSensitive(req.trigger_tx.counterparty_name));\n  lines.push('');\n}\n\nlines.push('Week: ' + targetWeek + ' (Mon–Sun, by transaction date)');\nlines.push(\"This week's groceries and eating out: \" + fmt(confirmedExpenses));\nif (weeklyRefunds > 0) lines.push('Refunds this week (separate): ' + fmt(weeklyRefunds));\nif (weeklyIncome > 0) lines.push('Income this week (excluded): ' + fmt(weeklyIncome));\nif (weeklyTransfers > 0) lines.push('Own transfers (excluded): ' + fmt(weeklyTransfers));\n\nif (budgetLimit == null) {\n  lines.push('Weekly budget: Not configured yet.');\n  lines.push('Set your weekly budget with: /setbudget 250');\n} else {\n  lines.push('Weekly food budget: ' + fmt(budgetLimit));\n  lines.push('Confirmed remaining: ' + fmt(remainingConfirmed) + ' (' + pctUsed.toFixed(1) + '% used)');\n  lines.push('Pending spending: not counted until categorized.');\n  if (alertCrossed && alertLevel === 'critical') {\n    lines.push('');\n    lines.push('ALERT: Weekly food budget exceeded by ' + fmt(Math.abs(remainingConfirmed)) + '!');\n  } else if (alertCrossed && alertLevel === 'warning') {\n    lines.push('');\n    lines.push('WARNING: Approaching weekly food budget (' + pctUsed.toFixed(1) + '% used).');\n  } else if (alertLevel === 'critical') {\n    lines.push('Status: Over budget (exceeded alert already sent for ' + targetWeek + ').');\n  } else if (alertLevel === 'warning') {\n    lines.push('Status: Approaching budget (warning already sent for ' + targetWeek + ').');\n  }\n}\nif (foreignUnsettledCount > 0) {\n  lines.push('Note: ' + foreignUnsettledCount + ' foreign-currency item(s) without ' + baseCurrency + ' settlement excluded from total.');\n}\n\nconst monthlyRaw = Number(settings.monthly_budget_limit);\nconst monthlyLimit = Number.isFinite(monthlyRaw) && monthlyRaw > 0 ? monthlyRaw : 130;\nif (refundMode === 'net') monthlyFoodExpenses = Math.max(0, monthlyFoodExpenses - monthlyFoodRefunds);\nmonthlyFoodExpenses = Math.round(monthlyFoodExpenses * 100) / 100;\nconst monthlyPct = Math.round((monthlyFoodExpenses / monthlyLimit) * 1000) / 10;\nlines.push('');\nlines.push('Monthly food budget: ' + fmt(monthlyFoodExpenses) + ' of ' + fmt(monthlyLimit) +\n  ' (' + (monthlyFoodExpenses > monthlyLimit ? fmt(monthlyFoodExpenses - monthlyLimit) + ' over' : fmt(monthlyLimit - monthlyFoodExpenses) + ' left') + ')');\nif (monthlyPct >= critPct) lines.push('ALERT: Monthly food budget limit reached or exceeded.');\nelse if (monthlyPct >= warnPct) lines.push('WARNING: Approaching monthly food budget (' + monthlyPct.toFixed(1) + '% used).');\n\nconst messageText = lines.join('\\n').slice(0, 3800);\n\nreturn [{\n  json: {\n    iso_week: targetWeek,\n    budget_configured: budgetLimit != null,\n    weekly_budget_limit: budgetLimit,\n    confirmed_weekly_expenses: confirmedExpenses,\n    effective_budget_spend: effectiveBudgetSpend,\n    weekly_refunds: weeklyRefunds,\n    weekly_income: weeklyIncome,\n    weekly_transfers: weeklyTransfers,\n    pending_count: pendingCount,\n    pending_potential_expenses: pendingPotentialExpenses,\n    remaining_confirmed: remainingConfirmed,\n    remaining_after_pending: remainingAfterPending,\n    pct_used: pctUsed,\n    alert_level: alertLevel,\n    alert_crossed: alertCrossed,\n    should_update_alert_state: shouldUpdateAlertState,\n    should_send_telegram: Boolean(!dryRun && chatId && req.send_notification !== false && triggerIsFood),\n    monthly_budget_limit: monthlyLimit,\n    confirmed_monthly_food_expenses: monthlyFoodExpenses,\n    monthly_remaining_confirmed: Math.round((monthlyLimit - monthlyFoodExpenses) * 100) / 100,\n    dry_run: dryRun,\n    chat_id: chatId,\n    message_text: messageText,\n    message_html: escapeHtml(messageText)\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "dd3d3fae-795d-46dc-a4d2-4502d2bcda14",
+      "name": "Update Alert Crossing State?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        208
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.should_update_alert_state }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "4d3336bf-c8a9-4e43-8cce-bea4540f36e3",
+      "name": "Save Alert Week",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1024,
+        128
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "setting_key",
+              "condition": "eq",
+              "keyValue": "budget_last_alert_week"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "setting_value": "={{ $('Calculate Weekly Budget and Alerts').item.json.iso_week }}"
+          },
+          "schema": [
+            {
+              "id": "setting_value",
+              "displayName": "setting_value",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "b76e4075-2e08-46dc-884b-13eca9bbe5e0",
+      "name": "Save Alert Level",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1248,
+        128
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "setting_key",
+              "condition": "eq",
+              "keyValue": "budget_last_alert_level"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "setting_value": "={{ $('Calculate Weekly Budget and Alerts').item.json.alert_level }}"
+          },
+          "schema": [
+            {
+              "id": "setting_value",
+              "displayName": "setting_value",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "8b4188af-cd20-41d9-8475-e2b2b4e94114",
+      "name": "Return Budget Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        208
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: $('Calculate Weekly Budget and Alerts').first().json }];"
+      }
+    },
+    {
+      "id": "86576a90-0d22-4980-9366-f259d9fca9bf",
+      "name": "Live Telegram Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1328,
+        224
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.should_send_telegram }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "bda08af0-bd50-4a66-8880-faa789093eb2",
+      "name": "Send Budget Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1552,
+        128
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.message_html || $json.message_text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "id": "db5a328d-8c34-4b91-9c26-9414320dbd4e",
+      "name": "Dry-Run Budget Output",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1552,
+        320
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "dr1",
+              "name": "telegram_sent",
+              "value": false,
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f2e08ec7-4171-4909-9b6b-ed8f9e9a38a7",
+      "name": "Load Split Shares",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_ENGINE_API_KEY_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "http://expense-analyzer-api:8080/v1/app/splits/snapshot",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: '' }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Receive Budget Request": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "node": "Load Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Transactions": {
+      "main": [
+        [
+          {
+            "node": "Load Split Shares",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Weekly Budget and Alerts": {
+      "main": [
+        [
+          {
+            "node": "Update Alert Crossing State?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Alert Crossing State?": {
+      "main": [
+        [
+          {
+            "node": "Save Alert Week",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Budget Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Alert Week": {
+      "main": [
+        [
+          {
+            "node": "Save Alert Level",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Alert Level": {
+      "main": [
+        [
+          {
+            "node": "Return Budget Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return Budget Summary": {
+      "main": [
+        [
+          {
+            "node": "Live Telegram Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Live Telegram Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Send Budget Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dry-Run Budget Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Split Shares": {
+      "main": [
+        [
+          {
+            "node": "Calculate Weekly Budget and Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Berlin",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "bxArCa18NQexY3SX"
+  },
+  "pinData": {}
+}

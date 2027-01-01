@@ -1,0 +1,441 @@
+{
+  "id": "wf10EnableBank01",
+  "name": "WF-10 — Enable Banking Sync",
+  "active": false,
+  "nodes": [
+    {
+      "id": "97c542c8-8d0c-48f1-a00f-546b7b6239b5",
+      "name": "Schedule Sync 4x Daily",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6,11,16,21 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a42d5f77-f4bd-4e20-89d7-01b329b79c0f",
+      "name": "Manual Sync Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "b5edadc7-49bd-44b3-89f8-56892c3bb142",
+      "name": "Receive Manual Sync Command",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        360
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "a250c8f1-5bcc-4d2f-899c-9542f9b774a9",
+      "name": "Get Active Bank Session",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        280,
+        180
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_ENGINE_API_KEY_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "method": "GET",
+        "url": "http://expense-analyzer-api:8080/v1/app/bank/sessions/active",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 8000
+        }
+      }
+    },
+    {
+      "id": "9d1a32a4-a00b-4ab0-a989-a11532d42a65",
+      "name": "Load Existing Transactions",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        520,
+        180
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID",
+          "cachedResultName": "transactions"
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "ca952676-684f-45d2-8547-89287466891a",
+      "name": "Fetch & Normalize Enable Banking Transactions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// n8n Code-node sandbox compatibility: non-secret configuration and supported HTTP helper.\nconst EB_APP_ID = 'YOUR_ENABLE_BANKING_APP_ID';\nconst EB_PEM_PATH = '/run/secrets/enablebanking/YOUR_ENABLE_BANKING_APP_ID.pem';\nconst EB_REDIRECT_URL = 'https://localhost/callback';\nconst ebN8nHelpers = this.helpers;\nconst fetch = async (url, options = {}) => {\n  const request = {\n    method: options.method || 'GET',\n    url,\n    headers: Object.assign({}, options.headers || {}),\n    returnFullResponse: true,\n    ignoreHttpStatusErrors: true,\n    disableFollowRedirect: true,\n    timeout: 30000\n  };\n  if (options.body !== undefined) request.body = options.body;\n  const response = await ebN8nHelpers.httpRequest(request);\n  const status = Number(response.statusCode);\n  const body = response.body;\n  const bodyText = () => typeof body === 'string' ? body : (body == null ? '' : JSON.stringify(body));\n  return {\n    ok: status >= 200 && status < 300,\n    status,\n    text: async () => bodyText(),\n    json: async () => typeof body === 'string' ? JSON.parse(body) : body\n  };\n};\nclass URLSearchParams {\n  constructor(init = '') {\n    this.pairs = [];\n    if (typeof init === 'string') {\n      const query = init.startsWith('?') ? init.slice(1) : init;\n      const decode = v => decodeURIComponent(v.replace(/[+]/g, ' '));\n      for (const part of query.split('&')) {\n        if (!part) continue;\n        const at = part.indexOf('=');\n        this.pairs.push([decode(at < 0 ? part : part.slice(0, at)), decode(at < 0 ? '' : part.slice(at + 1))]);\n      }\n    } else {\n      for (const [k, v] of Object.entries(init)) this.pairs.push([String(k), String(v)]);\n    }\n  }\n  set(key, value) {\n    this.pairs = this.pairs.filter(([k]) => k !== String(key));\n    this.pairs.push([String(key), String(value)]);\n  }\n  get(key) {\n    const pair = this.pairs.find(([k]) => k === String(key));\n    return pair ? pair[1] : null;\n  }\n  toString() {\n    return this.pairs.map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&');\n  }\n}\nclass URL {\n  constructor(value) {\n    const text = String(value);\n    if (!/^https?:..[^/?#]+/i.test(text)) throw new Error('Invalid URL');\n    const withoutFragment = text.split('#')[0];\n    const at = withoutFragment.indexOf('?');\n    this.searchParams = new URLSearchParams(at < 0 ? '' : withoutFragment.slice(at + 1));\n  }\n}\n// End n8n sandbox compatibility.\nconst fs = require('fs');\nconst crypto = require('crypto');\n\nconst appId = EB_APP_ID;\nconst pemPath = EB_PEM_PATH;\n\nfunction makeJwt() {\n  const pem = fs.readFileSync(pemPath, 'utf8');\n  const iat = Math.floor(Date.now() / 1000);\n  const b64u = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');\n  const hdr = b64u({ typ: 'JWT', alg: 'RS256', kid: appId });\n  const pay = b64u({ iss: 'enablebanking.com', aud: 'api.enablebanking.com', iat, exp: iat + 3600 });\n  const data = hdr + '.' + pay;\n  const sig = crypto.createSign('RSA-SHA256').update(data).sign(pem, 'base64url');\n  return data + '.' + sig;\n}\n\nfunction sha256Short(s) {\n  return crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 24);\n}\n\nfunction maskSensitive(str) {\n  if (!str) return '';\n  return String(str)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, (m) => {\n      const c = m.replace(/\\s+/g, '');\n      return c.slice(0, 4) + ' **** **** **** ' + c.slice(-4);\n    })\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return d.length >= 13 ? ('**** **** **** ' + d.slice(-4)) : m;\n    });\n}\n\nfunction subtractDays(isoDate, days) {\n  const d = new Date(isoDate + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() - days);\n  return d.toISOString().slice(0, 10);\n}\n\nconst sessionResp = $('Get Active Bank Session').first()?.json || {};\nif (!sessionResp.connected || !sessionResp.session) {\n  return [{\n    json: {\n      has_transactions: false,\n      sync_status: 'not_connected',\n      session_id: null,\n      fetched_total: 0,\n      date_from: null,\n      message: 'No active bank connection. Run /bankconnect in Telegram to link Deutsche Bank.'\n    }\n  }];\n}\n\nconst sess = sessionResp.session;\nif (sess.is_expired) {\n  return [{\n    json: {\n      has_transactions: false,\n      sync_status: 'expired',\n      session_id: sess.session_id,\n      fetched_total: 0,\n      date_from: null,\n      message: 'Deutsche Bank consent expired on ' + String(sess.valid_until || '').slice(0, 10) + '. Run /bankconnect to renew.'\n    }\n  }];\n}\n\nconst existingTx = $('Load Existing Transactions').all().map(i => i.json).filter(r => r && r.id != null && r.review_status !== 'duplicate');\nconst todayIso = new Date().toISOString().slice(0, 10);\n// Sync window is based on CSV and Enable Banking bookings only. Gmail alerts must not move the start date.\nconst statementRows = $('Load Existing Transactions').all().map(i => i.json).filter(r => r && r.id != null && (r.source_channel === 'csv_import' || r.source_channel === 'enable_banking'));\nconst bookingOf = (t) => String(t.booking_date || '').slice(0, 10);\nconst csvBookings = statementRows.filter(t => t.source_channel === 'csv_import').map(bookingOf).filter(s => /^\\d{4}-\\d{2}-\\d{2}$/.test(s)).sort();\nconst ebBookings = statementRows.filter(t => t.source_channel === 'enable_banking').map(bookingOf).filter(s => /^\\d{4}-\\d{2}-\\d{2}$/.test(s)).sort();\nconst statementDates = statementRows.map(t => String(t.booking_date || t.transaction_date || t.effective_date || '').slice(0, 10)).filter(s => /^\\d{4}-\\d{2}-\\d{2}$/.test(s)).sort();\nlet dateFrom;\nif (sess.last_sync_at) {\n  dateFrom = subtractDays(String(sess.last_sync_at).slice(0, 10), 3);\n} else if (statementDates.length > 0) {\n  dateFrom = subtractDays(statementDates[statementDates.length - 1], 3);\n} else {\n  dateFrom = subtractDays(todayIso, 14);\n}\n// If Enable Banking starts after the last CSV booking, pull from the last CSV booking so the gap is not skipped.\nif (csvBookings.length) {\n  const latestCsv = csvBookings[csvBookings.length - 1];\n  const earliestEb = ebBookings.length ? ebBookings[0] : null;\n  const dayAfterCsv = (() => { const d = new Date(latestCsv + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })();\n  if (!earliestEb || earliestEb > dayAfterCsv) {\n    if (latestCsv < dateFrom) dateFrom = latestCsv;\n  }\n}\n\nconst jwt = makeJwt();\nconst headers = { Authorization: 'Bearer ' + jwt, Accept: 'application/json' };\nconst accounts = Array.isArray(sess.accounts) ? sess.accounts : [];\nconst outputs = [];\nconst accountErrors = [];\n\nfor (const acc of accounts) {\n  if (!acc || !acc.uid) continue;\n  let continuationKey = null;\n  let page = 0;\n  do {\n    page += 1;\n    const qs = new URLSearchParams({ date_from: dateFrom, transaction_status: 'BOOK' });\n    if (continuationKey) qs.set('continuation_key', continuationKey);\n    const url = 'https://api.enablebanking.com/accounts/' + encodeURIComponent(acc.uid) + '/transactions?' + qs.toString();\n    const resp = await fetch(url, { headers });\n    if (!resp.ok) {\n      const errBody = (await resp.text()).slice(0, 240);\n      accountErrors.push('HTTP ' + resp.status + ': ' + errBody);\n      break;\n    }\n    const data = await resp.json();\n    const txs = Array.isArray(data.transactions) ? data.transactions : [];\n    for (const tx of txs) {\n      if (tx.status && String(tx.status).toUpperCase() !== 'BOOK') continue;\n      const amtObj = tx.transaction_amount || {};\n      const amount = Math.abs(parseFloat(amtObj.amount || '0'));\n      if (!Number.isFinite(amount) || amount <= 0) continue;\n      const currency = String(amtObj.currency || acc.currency || 'EUR').toUpperCase();\n      const direction = String(tx.credit_debit_indicator || '').toUpperCase() === 'CRDT' ? 'credit' : 'debit';\n\n      const bookingDate = tx.booking_date || null;\n      const valueDate = tx.value_date || null;\n      const txDate = tx.transaction_date || bookingDate || valueDate || todayIso;\n\n      const cpObj = direction === 'debit' ? (tx.creditor || tx.debtor || {}) : (tx.debtor || tx.creditor || {});\n      const cpAcc = direction === 'debit' ? (tx.creditor_account || tx.debtor_account || {}) : (tx.debtor_account || tx.creditor_account || {});\n      const cpAgent = direction === 'debit' ? (tx.creditor_agent || tx.debtor_agent || {}) : (tx.debtor_agent || tx.creditor_agent || {});\n\n      const cpName = String(cpObj.name || '').trim() || null;\n      const cpIbanRaw = String(cpAcc.iban || '').trim() || null;\n      const cpBic = String(cpAgent.bic_fi || '').trim() || null;\n\n      const remArr = Array.isArray(tx.remittance_information) ? tx.remittance_information.filter(Boolean) : [];\n      if (tx.note) remArr.push(String(tx.note));\n      const descRaw = remArr.join(' ').replace(/\\s+/g, ' ').trim();\n      // Canonical payment date/time: timestamp embedded in remittance text (e.g. 02-12-2026T16:36:54), else booking date.\n      let embDate = null;\n      let embTime = null;\n      const emb = descRaw.match(/(^|[^0-9])([0-9]{2})-([0-9]{2})-([0-9]{4})T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?/);\n      if (emb) {\n        const dd = Number(emb[2]), mo = Number(emb[3]), yy = Number(emb[4]), hh = Number(emb[5]), mi = Number(emb[6]);\n        const chk = new Date(Date.UTC(yy, mo - 1, dd));\n        if (chk.getUTCFullYear() === yy && chk.getUTCMonth() === mo - 1 && chk.getUTCDate() === dd && hh <= 23 && mi <= 59) {\n          embDate = emb[4] + '-' + emb[3] + '-' + emb[2];\n          const t = emb[5] + ':' + emb[6] + ':' + (emb[7] || '00');\n          embTime = t === '00:00:00' ? null : t;\n        }\n      }\n      const refRaw = String(tx.reference_number || '').trim();\n\n      const stableId = tx.entry_reference || tx.transaction_id || sha256Short([\n        acc.uid, txDate, bookingDate || '', direction, Math.round(amount * 100), currency,\n        (cpName || '').toLowerCase(), descRaw.toLowerCase(), refRaw.toLowerCase()\n      ].join('|'));\n      const sourceRecordId = 'eb:' + String(acc.uid).slice(0, 12) + ':' + stableId;\n\n      const btc = tx.bank_transaction_code || {};\n      const methodRaw = String(btc.description || btc.sub_family || 'bank_api').toLowerCase();\n      let paymentMethod = 'bank_api';\n      if (methodRaw.includes('card') || methodRaw.includes('karte')) paymentMethod = 'card';\n      else if (methodRaw.includes('direct') || methodRaw.includes('lastschrift') || methodRaw.includes('dd')) paymentMethod = 'sepa_direct_debit';\n      else if (methodRaw.includes('transfer') || methodRaw.includes('überweisung') || methodRaw.includes('ct')) paymentMethod = 'sepa_transfer';\n      else if (methodRaw.includes('cash') || methodRaw.includes('atm')) paymentMethod = 'atm_cash';\n\n      outputs.push({\n        json: {\n          has_transactions: true,\n          session_id: sess.session_id,\n          date_from: dateFrom,\n          source_channel: 'enable_banking',\n          source_provider: 'deutsche_bank_eb',\n          source_record_id: sourceRecordId,\n          source_message_id: tx.transaction_id || tx.entry_reference || null,\n          source_item_id: tx.entry_reference || tx.transaction_id || null,\n          payment_direction: direction,\n          amount: amount,\n          currency: currency,\n          amount_base: currency === 'EUR' ? amount : null,\n          transaction_date: embDate || bookingDate || txDate,\n          transaction_time: embTime,\n          transaction_datetime: (embDate && embTime) ? (embDate + 'T' + embTime) : null,\n          booking_date: bookingDate,\n          value_date: valueDate,\n          counterparty_name: cpName,\n          counterparty_iban_raw: cpIbanRaw,\n          counterparty_bic: cpBic,\n          counterparty_bank_name: null,\n          description: maskSensitive(descRaw) || null,\n          payment_reference: maskSensitive(refRaw) || null,\n          payment_method: paymentMethod,\n          own_account_label: acc.name || acc.iban_masked || 'Deutsche Bank',\n          raw_metadata: {\n            provider: 'enable_banking',\n            aspsp: sess.aspsp_name,\n            account_uid: acc.uid,\n            account_masked: acc.iban_masked || null,\n            entry_reference: tx.entry_reference || null,\n            mcc: tx.merchant_category_code || null\n          }\n        }\n      });\n    }\n    continuationKey = data.continuation_key || null;\n  } while (continuationKey && page < 10);\n}\n\nif (accountErrors.length > 0 && outputs.length === 0) {\n  throw new Error('Enable Banking sync failed: ' + accountErrors.join(' | ').slice(0, 350));\n}\n\nif (outputs.length === 0) {\n  return [{\n    json: {\n      has_transactions: false,\n      sync_status: 'ok',\n      session_id: sess.session_id,\n      fetched_total: 0,\n      date_from: dateFrom,\n      message: 'No new booked transactions found since ' + dateFrom + '.'\n    }\n  }];\n}\n\n\n// Tell WF-04 that a Telegram /banksync reply will follow, so bulk summaries are not sent twice.\nlet syncReplyExpected = false;\ntry { syncReplyExpected = $('Receive Manual Sync Command').isExecuted === true; } catch (e) { syncReplyExpected = false; }\nfor (const o of outputs) { if (o && o.json) o.json.sync_reply_expected = syncReplyExpected; }\n\nreturn outputs;\n"
+      }
+    },
+    {
+      "id": "cb293ec1-04d4-4e55-bbb3-13e5bb4b681a",
+      "name": "Has Transactions To Ingest?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1020,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.has_transactions }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "b60c262f-8116-4e4c-98c9-b059184b6403",
+      "name": "Run WF-04 Investigation Engine",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1280,
+        80
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "6ZyN9tdu1uq4f8cU",
+          "cachedResultName": "WF-04 — Transaction Investigation Engine"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "eb561a3a-f595-4f4a-b6d6-0a51690d1454",
+      "name": "Summarize Sync Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        80
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all().map(i => i.json || {});\nconst sess = $('Get Active Bank Session').first()?.json?.session || {};\nconst firstFetched = $('Fetch & Normalize Enable Banking Transactions').first()?.json || {};\nlet inserted = 0, enriched = 0, duplicates = 0;\nfor (const it of items) {\n  const act = String(it.action || '');\n  if (act === 'skip_duplicate') duplicates += 1;\n  else if (act === 'enrich_existing') enriched += 1;\n  else inserted += 1;\n}\nreturn [{\n  json: {\n    session_id: sess.session_id || firstFetched.session_id || null,\n    sync_status: 'ok',\n    fetched_total: items.length,\n    inserted,\n    enriched,\n    duplicates,\n    date_from: firstFetched.date_from || null,\n    message: 'Bank sync complete (since ' + (firstFetched.date_from || 'n/a') + '): ' + inserted + ' new, ' + enriched + ' enriched, ' + duplicates + ' duplicates skipped.'\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "f0d95ebf-a9f4-4761-b240-2570da4f52fe",
+      "name": "Record Sync In App DB",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        80
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_ENGINE_API_KEY_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://expense-analyzer-api:8080/v1/app/bank/sessions/' + encodeURIComponent($json.session_id) + '/sync' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: $json.sync_status || 'ok', synced_count: $json.inserted || 0 }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "ebfcc5ee-4a15-4c03-bd81-0ebdb4241559",
+      "name": "Return Sync Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "let s = null;\ntry { s = $('Summarize Sync Results').first()?.json; } catch(e) {}\nif (!s) { try { s = $('Fetch & Normalize Enable Banking Transactions').first()?.json; } catch(e) {} }\nreturn [{ json: s || { sync_status: 'ok', message: 'Sync finished.' } }];"
+      }
+    },
+    {
+      "id": "20520319-3a29-43f7-9785-a49fc862bf2a",
+      "name": "Has Active Session?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1280,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ Boolean($json.session_id && $json.sync_status === 'ok') }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "28a64901-af34-464b-8244-77bd5e2460d8",
+      "name": "Record Empty Sync In App DB",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        260
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_ENGINE_API_KEY_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://expense-analyzer-api:8080/v1/app/bank/sessions/' + encodeURIComponent($json.session_id) + '/sync' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'ok', synced_count: 0 }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Schedule Sync 4x Daily": {
+      "main": [
+        [
+          {
+            "node": "Get Active Bank Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Sync Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get Active Bank Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive Manual Sync Command": {
+      "main": [
+        [
+          {
+            "node": "Get Active Bank Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Active Bank Session": {
+      "main": [
+        [
+          {
+            "node": "Load Existing Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Existing Transactions": {
+      "main": [
+        [
+          {
+            "node": "Fetch & Normalize Enable Banking Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch & Normalize Enable Banking Transactions": {
+      "main": [
+        [
+          {
+            "node": "Has Transactions To Ingest?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Transactions To Ingest?": {
+      "main": [
+        [
+          {
+            "node": "Run WF-04 Investigation Engine",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has Active Session?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run WF-04 Investigation Engine": {
+      "main": [
+        [
+          {
+            "node": "Summarize Sync Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize Sync Results": {
+      "main": [
+        [
+          {
+            "node": "Record Sync In App DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Sync In App DB": {
+      "main": [
+        [
+          {
+            "node": "Return Sync Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Active Session?": {
+      "main": [
+        [
+          {
+            "node": "Record Empty Sync In App DB",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Sync Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Empty Sync In App DB": {
+      "main": [
+        [
+          {
+            "node": "Return Sync Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Berlin",
+    "executionOrder": "v1",
+    "errorWorkflow": "bxArCa18NQexY3SX",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}

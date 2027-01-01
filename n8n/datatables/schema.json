@@ -1,0 +1,588 @@
+{
+  "bank_directory": [
+    {
+      "name": "lookup_key",
+      "type": "string"
+    },
+    {
+      "name": "bank_name",
+      "type": "string"
+    },
+    {
+      "name": "country_code",
+      "type": "string"
+    },
+    {
+      "name": "institution_type",
+      "type": "string"
+    },
+    {
+      "name": "is_psp",
+      "type": "boolean"
+    }
+  ],
+  "category_rules": [
+    {
+      "name": "rule_name",
+      "type": "string"
+    },
+    {
+      "name": "match_field",
+      "type": "string"
+    },
+    {
+      "name": "match_type",
+      "type": "string"
+    },
+    {
+      "name": "match_pattern",
+      "type": "string"
+    },
+    {
+      "name": "direction_filter",
+      "type": "string"
+    },
+    {
+      "name": "min_amount",
+      "type": "number"
+    },
+    {
+      "name": "max_amount",
+      "type": "number"
+    },
+    {
+      "name": "target_flow_type",
+      "type": "string"
+    },
+    {
+      "name": "target_category",
+      "type": "string"
+    },
+    {
+      "name": "default_purpose",
+      "type": "string"
+    },
+    {
+      "name": "confidence_weight",
+      "type": "number"
+    },
+    {
+      "name": "priority",
+      "type": "number"
+    },
+    {
+      "name": "source",
+      "type": "string"
+    },
+    {
+      "name": "active",
+      "type": "boolean"
+    },
+    {
+      "name": "hit_count",
+      "type": "number"
+    }
+  ],
+  "clarification_queue": [
+    {
+      "name": "transaction_id",
+      "type": "string"
+    },
+    {
+      "name": "notification_type",
+      "type": "string"
+    },
+    {
+      "name": "notification_status",
+      "type": "string"
+    },
+    {
+      "name": "telegram_message_id",
+      "type": "string"
+    },
+    {
+      "name": "attempt_count",
+      "type": "number"
+    },
+    {
+      "name": "last_attempt_at",
+      "type": "date"
+    },
+    {
+      "name": "next_attempt_at",
+      "type": "date"
+    },
+    {
+      "name": "user_reply",
+      "type": "string"
+    },
+    {
+      "name": "resolution_status",
+      "type": "string"
+    },
+    {
+      "name": "created_at",
+      "type": "date"
+    },
+    {
+      "name": "resolved_at",
+      "type": "date"
+    }
+  ],
+  "known_counterparties": [
+    {
+      "name": "counterparty_key",
+      "type": "string"
+    },
+    {
+      "name": "display_name",
+      "type": "string"
+    },
+    {
+      "name": "counterparty_iban",
+      "type": "string"
+    },
+    {
+      "name": "counterparty_iban_hash",
+      "type": "string"
+    },
+    {
+      "name": "counterparty_bic",
+      "type": "string"
+    },
+    {
+      "name": "is_psp",
+      "type": "boolean"
+    },
+    {
+      "name": "typical_flow_type",
+      "type": "string"
+    },
+    {
+      "name": "typical_category",
+      "type": "string"
+    },
+    {
+      "name": "typical_purpose",
+      "type": "string"
+    },
+    {
+      "name": "avg_amount",
+      "type": "number"
+    },
+    {
+      "name": "is_recurring",
+      "type": "boolean"
+    },
+    {
+      "name": "recurrence_cadence",
+      "type": "string"
+    },
+    {
+      "name": "confirmed_count",
+      "type": "number"
+    }
+  ],
+  "merchant_research": [
+    {
+      "name": "merchant_name",
+      "type": "string"
+    },
+    {
+      "name": "normalized_merchant_name",
+      "type": "string"
+    },
+    {
+      "name": "merchant_aliases",
+      "type": "string"
+    },
+    {
+      "name": "business_description",
+      "type": "string"
+    },
+    {
+      "name": "suggested_category",
+      "type": "string"
+    },
+    {
+      "name": "supporting_evidence",
+      "type": "string"
+    },
+    {
+      "name": "source_urls",
+      "type": "string"
+    },
+    {
+      "name": "source_type",
+      "type": "string"
+    },
+    {
+      "name": "research_date",
+      "type": "date"
+    },
+    {
+      "name": "confidence_score",
+      "type": "number"
+    },
+    {
+      "name": "classification_explanation",
+      "type": "string"
+    },
+    {
+      "name": "decision_status",
+      "type": "string"
+    },
+    {
+      "name": "user_confirmed",
+      "type": "boolean"
+    },
+    {
+      "name": "provider_used",
+      "type": "string"
+    }
+  ],
+  "own_accounts": [
+    {
+      "name": "account_label",
+      "type": "string"
+    },
+    {
+      "name": "iban",
+      "type": "string"
+    },
+    {
+      "name": "iban_hash",
+      "type": "string"
+    },
+    {
+      "name": "bic",
+      "type": "string"
+    },
+    {
+      "name": "account_aliases",
+      "type": "string"
+    },
+    {
+      "name": "account_type",
+      "type": "string"
+    }
+  ],
+  "settings": [
+    {
+      "name": "setting_key",
+      "type": "string"
+    },
+    {
+      "name": "setting_value",
+      "type": "string"
+    }
+  ],
+  "shadow_intelligence_results": [
+    {
+      "name": "transaction_id",
+      "type": "string"
+    },
+    {
+      "name": "source_record_id",
+      "type": "string"
+    },
+    {
+      "name": "source_channel",
+      "type": "string"
+    },
+    {
+      "name": "analyzed_at",
+      "type": "string"
+    },
+    {
+      "name": "engine_version",
+      "type": "string"
+    },
+    {
+      "name": "processing_status",
+      "type": "string"
+    },
+    {
+      "name": "merchant_status",
+      "type": "string"
+    },
+    {
+      "name": "merchant_display_name",
+      "type": "string"
+    },
+    {
+      "name": "processor_name",
+      "type": "string"
+    },
+    {
+      "name": "engine_transaction_type",
+      "type": "string"
+    },
+    {
+      "name": "mapped_wf04_flow_type",
+      "type": "string"
+    },
+    {
+      "name": "proposed_category",
+      "type": "string"
+    },
+    {
+      "name": "classification_status",
+      "type": "string"
+    },
+    {
+      "name": "wf04_flow_type",
+      "type": "string"
+    },
+    {
+      "name": "wf04_final_category",
+      "type": "string"
+    },
+    {
+      "name": "wf04_review_status",
+      "type": "string"
+    },
+    {
+      "name": "duplicate_status",
+      "type": "string"
+    },
+    {
+      "name": "duplicate_candidates_json",
+      "type": "string"
+    },
+    {
+      "name": "evidence_strength",
+      "type": "string"
+    },
+    {
+      "name": "confidence_score",
+      "type": "number"
+    },
+    {
+      "name": "warnings_json",
+      "type": "string"
+    },
+    {
+      "name": "recommendation",
+      "type": "string"
+    },
+    {
+      "name": "explanation",
+      "type": "string"
+    },
+    {
+      "name": "error_detail",
+      "type": "string"
+    }
+  ],
+  "transactions": [
+    {
+      "name": "tx_fingerprint",
+      "type": "string"
+    },
+    {
+      "name": "source_channel",
+      "type": "string"
+    },
+    {
+      "name": "source_provider",
+      "type": "string"
+    },
+    {
+      "name": "source_record_id",
+      "type": "string"
+    },
+    {
+      "name": "source_message_id",
+      "type": "string"
+    },
+    {
+      "name": "source_item_id",
+      "type": "string"
+    },
+    {
+      "name": "payment_direction",
+      "type": "string"
+    },
+    {
+      "name": "flow_type",
+      "type": "string"
+    },
+    {
+      "name": "amount",
+      "type": "number"
+    },
+    {
+      "name": "currency",
+      "type": "string"
+    },
+    {
+      "name": "amount_base",
+      "type": "number"
+    },
+    {
+      "name": "transaction_datetime",
+      "type": "date"
+    },
+    {
+      "name": "booking_date",
+      "type": "string"
+    },
+    {
+      "name": "value_date",
+      "type": "string"
+    },
+    {
+      "name": "effective_date",
+      "type": "string"
+    },
+    {
+      "name": "iso_week",
+      "type": "string"
+    },
+    {
+      "name": "month_key",
+      "type": "string"
+    },
+    {
+      "name": "counterparty_name",
+      "type": "string"
+    },
+    {
+      "name": "counterparty_normalized",
+      "type": "string"
+    },
+    {
+      "name": "counterparty_iban",
+      "type": "string"
+    },
+    {
+      "name": "counterparty_iban_hash",
+      "type": "string"
+    },
+    {
+      "name": "counterparty_bic",
+      "type": "string"
+    },
+    {
+      "name": "counterparty_bank_name",
+      "type": "string"
+    },
+    {
+      "name": "is_psp_intermediary",
+      "type": "boolean"
+    },
+    {
+      "name": "description",
+      "type": "string"
+    },
+    {
+      "name": "payment_reference",
+      "type": "string"
+    },
+    {
+      "name": "payment_method",
+      "type": "string"
+    },
+    {
+      "name": "own_account_label",
+      "type": "string"
+    },
+    {
+      "name": "suggested_category",
+      "type": "string"
+    },
+    {
+      "name": "final_category",
+      "type": "string"
+    },
+    {
+      "name": "purpose_note",
+      "type": "string"
+    },
+    {
+      "name": "confidence_score",
+      "type": "number"
+    },
+    {
+      "name": "confidence_level",
+      "type": "string"
+    },
+    {
+      "name": "classification_reason",
+      "type": "string"
+    },
+    {
+      "name": "evidence_used_json",
+      "type": "string"
+    },
+    {
+      "name": "review_status",
+      "type": "string"
+    },
+    {
+      "name": "clarification_msg_id",
+      "type": "string"
+    },
+    {
+      "name": "clarification_sent_at",
+      "type": "date"
+    },
+    {
+      "name": "user_resolved_at",
+      "type": "date"
+    },
+    {
+      "name": "is_recurring",
+      "type": "boolean"
+    },
+    {
+      "name": "is_refund",
+      "type": "boolean"
+    },
+    {
+      "name": "is_income",
+      "type": "boolean"
+    },
+    {
+      "name": "is_own_transfer",
+      "type": "boolean"
+    },
+    {
+      "name": "raw_metadata_json",
+      "type": "string"
+    },
+    {
+      "name": "transaction_date",
+      "type": "string"
+    },
+    {
+      "name": "transaction_time",
+      "type": "string"
+    },
+    {
+      "name": "extracted_merchant",
+      "type": "string"
+    },
+    {
+      "name": "stage1_audit_json",
+      "type": "string"
+    },
+    {
+      "name": "stage2_audit_json",
+      "type": "string"
+    },
+    {
+      "name": "ai_research_status",
+      "type": "string"
+    },
+    {
+      "name": "ai_research_summary",
+      "type": "string"
+    },
+    {
+      "name": "ai_research_sources_json",
+      "type": "string"
+    }
+  ]
+}

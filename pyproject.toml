@@ -1,0 +1,18 @@
+[project]
+name = "expense-analyzer-api"
+version = "0.1.0"
+description = "Isolated, stateless transaction intelligence prototype for Expense Analyzer"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi==0.168.5",
+  "uvicorn[standard]==0.58.0",
+  "pydantic==2.14.4",
+  "jsonschema==4.26.0",
+  "pytest==8.4.2",
+  "httpx==0.29.0"
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["."]

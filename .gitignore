@@ -1,0 +1,38 @@
+# Secrets
+.env
+.env.*
+!.env.example
+secrets/
+.secrets/
+*.pem
+*.key
+
+# Databases and data
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.db
+data/
+app_state/
+backups/
+.backups/
+knowledge/
+pilot/data/
+
+# Logs and reports
+logs/
+*.log
+*.jsonl
+monitoring/reports/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.runtime/
+.pytest_cache/
+
+# Exports that may contain personal data
+*.csv
+*.xlsx

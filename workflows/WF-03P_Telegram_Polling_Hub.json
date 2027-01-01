@@ -1,0 +1,565 @@
+{
+  "id": "wf03pTgPolling01",
+  "name": "WF-03P - Telegram Polling Hub",
+  "active": false,
+  "nodes": [
+    {
+      "id": "5e97a20f-0cef-454c-92a2-73070446f3de",
+      "name": "Poll Every 2s",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7f0b4c23-590d-4467-9962-4b52bb70812d",
+      "name": "Manual Poll Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        480
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "8e399bab-bae4-4512-9e46-778c65294411",
+      "name": "Acquire Poll Lease",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\nconst LOCK = '/home/node/.n8n/telegram_poll.lock';\nconst STALE_MS = 90000;\nconst now = Date.now();\nfunction tryCreate() {\n  try {\n    const fd = fs.openSync(LOCK, 'wx');\n    fs.writeSync(fd, JSON.stringify({ at: now }));\n    fs.closeSync(fd);\n    return true;\n  } catch (e) {\n    if (!e || e.code !== 'EEXIST') throw e;\n    return false;\n  }\n}\nlet acquired = tryCreate();\nlet lockAge = 0;\nif (!acquired) {\n  let at = 0;\n  try { at = Number(JSON.parse(fs.readFileSync(LOCK, 'utf8')).at || 0); } catch (e) { at = 0; }\n  if (!at) { try { at = fs.statSync(LOCK).mtimeMs; } catch (e) { at = now; } }\n  lockAge = now - at;\n  if (lockAge > STALE_MS) {\n    try { fs.unlinkSync(LOCK); } catch (e) {}\n    acquired = tryCreate();\n  }\n}\nif (!acquired) {\n  return [{ json: { acquired: false, skipped_overlap: true, lock_age_ms: lockAge } }];\n}\nconst runId = 'poll_' + now + '_' + Math.floor(Math.random() * 10000);\nreturn [{ json: { acquired: true, run_id: runId, started_at: new Date(now).toISOString() } }];\n"
+      }
+    },
+    {
+      "id": "5cd06806-b79d-483b-97aa-24f3add3eeac",
+      "name": "Lease Acquired?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        460,
+        380
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.acquired }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "9ccf87b6-e3a7-4e6a-9686-8f0004f0cfe6",
+      "name": "Load Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        680,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "cf6faacb-7620-4217-b8fc-e16d41971324",
+      "name": "Prepare Poll Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst rows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\nconst settings = {};\nfor (const r of rows) settings[r.setting_key] = r.setting_value;\nconst dbLastId = Number(settings.telegram_last_update_id || 0) || 0;\nconst memLastId = Number(sd.last_committed_update_id || 0) || 0;\nconst lastId = Math.max(dbLastId, memLastId);\nlet dbRecent = [];\ntry { dbRecent = JSON.parse(settings.telegram_recent_update_ids || '[]'); } catch (e) { dbRecent = []; }\nconst memRecent = Array.isArray(sd.recent_committed_ids) ? sd.recent_committed_ids : [];\nconst recentIds = Array.from(new Set([...dbRecent, ...memRecent].map(Number).filter(n => Number.isFinite(n) && n > 0))).slice(-100);\nsd.last_committed_update_id = lastId;\nsd.recent_committed_ids = recentIds;\nconst nextOffset = lastId > 0 ? lastId + 1 : 0;\nreturn [{ json: { last_update_id: lastId, recent_ids: recentIds, next_offset: nextOffset, timeout: 45, limit: 20 } }];"
+      }
+    },
+    {
+      "id": "0b92a91a-76a5-42a8-b141-022872d9d68d",
+      "name": "Telegram getUpdates",
+      "type": "CUSTOM.telegramBotPoller",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        300
+      ],
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "operation": "getUpdates",
+        "offset": "={{ $json.next_offset }}",
+        "timeout": "={{ $json.timeout }}",
+        "limit": "={{ $json.limit }}",
+        "allowedUpdates": "message,callback_query"
+      }
+    },
+    {
+      "id": "0dd77352-1edf-4894-ba57-846989da4f87",
+      "name": "Filter and Sort Updates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const pollResp = $input.first()?.json || {};\nconst reqState = $('Prepare Poll Request').first()?.json || {};\nconst lastId = Number(reqState.last_update_id || 0) || 0;\nconst recentSet = new Set((reqState.recent_ids || []).map(Number));\nconst rawUpdates = Array.isArray(pollResp.updates) ? pollResp.updates : [];\nconst sorted = rawUpdates\n  .filter(u => u && Number.isFinite(Number(u.update_id)))\n  .sort((a, b) => Number(a.update_id) - Number(b.update_id));\nconst seenBatch = new Set();\nconst fresh = [];\nlet skippedDup = 0;\nfor (const u of sorted) {\n  const uid = Number(u.update_id);\n  if (uid <= lastId || recentSet.has(uid) || seenBatch.has(uid)) { skippedDup++; continue; }\n  seenBatch.add(uid);\n  fresh.push({ json: { has_updates: true, update_id: uid, message: u.message || null, update_payload: u } });\n}\nif (fresh.length === 0) {\n  return [{ json: { has_updates: false, count: 0, skipped_duplicates: skippedDup, polled_at: pollResp.polled_at || new Date().toISOString() } }];\n}\nreturn fresh;"
+      }
+    },
+    {
+      "id": "1a74775d-7578-4fde-b5f9-ebe4c590f804",
+      "name": "Has New Updates?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1560,
+        220
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.has_updates }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "fab28aab-6d35-42df-b4ee-55c93d8baf06",
+      "name": "Process One Update at a Time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1780,
+        140
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "cfb8a9be-fc1d-4159-8cca-6e84af1412e7",
+      "name": "Execute WF-03H Processor",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        2020,
+        200
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "wf03hTgProcessor",
+          "cachedResultName": "WF-03H — Telegram Update Processor"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "288822fd-b8a6-4b0b-9eb9-29bad5878824",
+      "name": "Prepare Offset Commit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst allNew = $('Filter and Sort Updates').all().map(i => i.json).filter(x => x && x.update_id);\nconst curItem = allNew[$runIndex] || $('Process One Update at a Time').last()?.json || {};\nconst uid = Number(curItem.update_id || 0);\nif (!uid) throw new Error('Missing update_id before offset commit (runIndex=' + $runIndex + ')');\nconst prevLast = Number(sd.last_committed_update_id || 0) || 0;\nconst nextLast = Math.max(prevLast, uid);\nconst prevRecent = Array.isArray(sd.recent_committed_ids) ? sd.recent_committed_ids : [];\nconst nextRecent = Array.from(new Set([...prevRecent, uid])).sort((a, b) => a - b).slice(-100);\nsd.last_committed_update_id = nextLast;\nsd.recent_committed_ids = nextRecent;\nsd.lease_until = Date.now() + 110000;\nreturn [{ json: { committed_update_id: uid, new_last_update_id: String(nextLast), new_recent_ids_json: JSON.stringify(nextRecent) } }];"
+      }
+    },
+    {
+      "id": "a9287c79-bc5c-44ad-93c3-113e949d1b57",
+      "name": "Save Last Update ID",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2460,
+        140
+      ],
+      "alwaysOutputData": true,
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "setting_key",
+              "condition": "eq",
+              "keyValue": "telegram_last_update_id"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "setting_value": "={{ $json.new_last_update_id }}"
+          },
+          "schema": [
+            {
+              "id": "setting_value",
+              "displayName": "setting_value",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "8f93253c-b0e4-4b41-9177-e3c59abf2a9c",
+      "name": "Save Recent Update IDs",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2680,
+        140
+      ],
+      "alwaysOutputData": true,
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "setting_key",
+              "condition": "eq",
+              "keyValue": "telegram_recent_update_ids"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "setting_value": "={{ $('Prepare Offset Commit').last().json.new_recent_ids_json }}"
+          },
+          "schema": [
+            {
+              "id": "setting_value",
+              "displayName": "setting_value",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "9d061bf8-59cc-4c97-95d0-9f40628d2144",
+      "name": "Release Poll Lease",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2020,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\ntry { fs.unlinkSync('/home/node/.n8n/telegram_poll.lock'); } catch (e) {}\nconst sd = $getWorkflowStaticData('global');\nsd.lease_until = 0;\nreturn [{ json: { status: 'completed', last_committed_update_id: sd.last_committed_update_id || 0, finished_at: new Date().toISOString() } }];\n"
+      }
+    },
+    {
+      "id": "432d3435-ee21-4ba3-9613-33e0bd76c5ee",
+      "name": "Release Lease on Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        480
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const fs = require('fs');\ntry { fs.unlinkSync('/home/node/.n8n/telegram_poll.lock'); } catch (e) {}\nconst sd = $getWorkflowStaticData('global');\nsd.lease_until = 0;\nconst errItem = $input.first()?.json || {};\nconst msg = String(errItem.error?.message || errItem.error || errItem.message || 'Telegram polling step failed').replace(/bot[0-9]+:[A-Za-z0-9_-]+/g, 'bot[REDACTED]');\nthrow new Error('Telegram polling error (offset preserved for retry): ' + msg);\n"
+      }
+    }
+  ],
+  "connections": {
+    "Manual Poll Trigger": {
+      "main": [
+        [
+          {
+            "node": "Acquire Poll Lease",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acquire Poll Lease": {
+      "main": [
+        [
+          {
+            "node": "Lease Acquired?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lease Acquired?": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "node": "Prepare Poll Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Poll Request": {
+      "main": [
+        [
+          {
+            "node": "Telegram getUpdates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram getUpdates": {
+      "main": [
+        [
+          {
+            "node": "Filter and Sort Updates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release Lease on Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter and Sort Updates": {
+      "main": [
+        [
+          {
+            "node": "Has New Updates?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has New Updates?": {
+      "main": [
+        [
+          {
+            "node": "Process One Update at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release Poll Lease",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process One Update at a Time": {
+      "main": [
+        [
+          {
+            "node": "Release Poll Lease",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execute WF-03H Processor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute WF-03H Processor": {
+      "main": [
+        [
+          {
+            "node": "Prepare Offset Commit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release Lease on Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Offset Commit": {
+      "main": [
+        [
+          {
+            "node": "Save Last Update ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Last Update ID": {
+      "main": [
+        [
+          {
+            "node": "Save Recent Update IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Recent Update IDs": {
+      "main": [
+        [
+          {
+            "node": "Process One Update at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll Every 2s": {
+      "main": [
+        [
+          {
+            "node": "Acquire Poll Lease",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Berlin",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "bxArCa18NQexY3SX",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": true
+  },
+  "pinData": {}
+}

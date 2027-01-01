@@ -1,0 +1,229 @@
+{
+  "id": "r8bhvfflxtHgAVu5",
+  "name": "WF-07 - Gemini AI Classifier (Stage 2 Independent Audit)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "b2977ed4-0d51-4e02-a509-b49d629a3ee2",
+      "name": "Receive AI Classification Request",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "7e1fc0a1-00f5-4dc6-93b9-90aa0424eba0",
+      "name": "Load Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        220,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "2bd11f1e-ec97-445b-998f-2e3ccd8915c3",
+      "name": "Privacy Filter, Guard and Prompt Builder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst req = $('Receive AI Classification Request').first()?.json || {};\nlet settingsRows = [];\ntry {\n  settingsRows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\n} catch (e) {\n  settingsRows = [];\n}\nconst settings = {};\nfor (const r of settingsRows) settings[r.setting_key] = r.setting_value;\n\nconst aiEnabled = String(settings.ai_enabled || 'false').toLowerCase() === 'true';\nconst aiProvider = settings.ai_provider || 'Gemini';\nconst baseCats = ['Groceries','Dining & Coffee','Dining','Transport','Rent & Housing','Utilities','Internet / Utilities','Mobile / Telecom','Subscriptions','Shopping','Health','Fitness','Entertainment','Education','Travel','Personal Care','Gifts','Fees & Taxes','Other'];\nconst allowedCategories = (() => {\n  try {\n    const parsed = JSON.parse(settings.allowed_categories || '[]');\n    return Array.from(new Set([...parsed, ...baseCats]));\n  } catch (e) {\n    return baseCats;\n  }\n})();\n\n// Explicit synthetic test route: CANNOT be satisfied by any real transaction (csv_import / gmail / telegram_manual)\nconst isExplicitSyntheticLiveTest = Boolean(\n  req._synthetic_test_live_gemini === true &&\n  String(req.source_channel || '') === 'synthetic_test' &&\n  String(req.source_record_id || '').startsWith('SYNTH_TEST:')\n);\n\n// Strict privacy filter: NEVER transmit full IBANs, card numbers, account/contract numbers, or KREF/MREF/CRED to Google\nconst redactForAi = (s) => {\n  if (!s) return '';\n  return String(s)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, '[REDACTED_IBAN]')\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{8,20}\\d|\\*[\\*\\s\\d]{8,20}\\d)/gi, '$1[REDACTED_CARD]')\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, '[REDACTED_CARD]')\n    .replace(/(Vertr-?Kontonr\\.?\\s*|Kontonr\\.?\\s*|Beitragsnr\\.?\\s*|Kunden-?Nr\\.?\\s*|KREF:|MREF:|CRED:)[^\\s|;,]+/gi, '$1[REDACTED]')\n    .replace(/\\b\\d{8,20}\\b/g, '[REDACTED_NUMBER]');\n};\n\nconst stage1 = req.stage1 || {\n  merchant: req.extracted_merchant || req.counterparty_name || '',\n  category: req.suggested_category || 'Other',\n  flow_type: req.flow_type || 'unknown',\n  confidence: Number(req.confidence_score || 0),\n  evidence: req.evidence || [],\n  uncertainty: req.uncertainty || ''\n};\n\n// Pre-Gemini eligibility & privacy gate (never send P2P, own-account, ATM, or manually confirmed transactions)\nconst rawMerchantForCheck = String(req.extracted_merchant || stage1.merchant || req.counterparty_name || '').trim();\nconst rawDescForCheck = String(req.description || '').trim();\nconst pmLower = String(req.payment_method || '').toLowerCase();\nconst hasBizToken = /\\b(gmbh|gmb\\s*h|ag|kg|ohg|ug|e\\.v\\.|se|ltd|llc|inc|co\\.?|markt|market|shop|store|cafe|restaurant|apotheke|fitness|club|online|tech|technolo|food|barbershop|döner|doner|kebab|bäckerei|baeckerei|hotel|bahn|reisen|service|services|media|energy|strom|gas|telecom|mobil|verlag|autohaus|tanken|tankstelle|bauhaus|drogerie|kiosk|automat|remitly|paypal|sumup|klarna|stripe|adyen|uber|voi)\\b/i.test(rawMerchantForCheck + ' ' + String(req.counterparty_name || '') + ' ' + rawDescForCheck);\nconst looksLikePerson = /^[A-Za-zÄÖÜäöüß\\-]{2,20}\\s+[A-Za-zÄÖÜäöüß\\-]{2,20}(?:\\s+[A-Za-zÄÖÜäöüß\\-]{2,20})?$/.test(rawMerchantForCheck) && !hasBizToken;\nconst isP2PTransfer = Boolean(\n  req.is_p2p_transfer === true ||\n  req.ai_research_status === 'skipped_non_merchant_p2p' ||\n  (/sepa[\\s_]*transfer|überweisung|ueberweisung|p2p/i.test(pmLower + ' ' + rawDescForCheck) && looksLikePerson)\n);\nconst isOwnTransfer = Boolean(req.is_own_transfer === true || stage1.flow_type === 'own_transfer');\nconst isAtmCash = Boolean(req.is_cash_withdrawal === true || pmLower === 'atm_cash');\nconst isManualConfirmed = Boolean(req.userConfirmedManual === true);\n\nlet skipStatus = null;\nlet skipReason = null;\nif (isManualConfirmed) {\n  skipStatus = 'skipped_manual_confirmed';\n  skipReason = 'Manually confirmed transaction skipped before Gemini.';\n} else if (isP2PTransfer) {\n  skipStatus = 'skipped_non_merchant_p2p';\n  skipReason = 'Person-to-person SEPA transfer skipped before Gemini to protect personal names and prevent guessing.';\n} else if (isOwnTransfer) {\n  skipStatus = 'skipped_own_transfer';\n  skipReason = 'Confirmed own-account transfer skipped before Gemini.';\n} else if (isAtmCash) {\n  skipStatus = 'skipped_atm_cash';\n  skipReason = 'ATM cash withdrawal skipped before Gemini.';\n} else if (req.skip_gemini_reason) {\n  skipStatus = 'skipped_not_needed';\n  skipReason = String(req.skip_gemini_reason);\n}\n\nconst privacyFilteredPayload = skipReason ? null : {\n  transaction: {\n    extracted_merchant: redactForAi(req.extracted_merchant || ''),\n    counterparty_name_sanitized: redactForAi(req.counterparty_name || ''),\n    bank_context_only: redactForAi(req.counterparty_bank_name || ''),\n    is_psp_intermediary: Boolean(req.is_psp_intermediary),\n    description_sanitized: redactForAi(req.description || ''),\n    reference_sanitized: redactForAi(req.payment_reference || ''),\n    amount: req.amount != null ? Number(req.amount) : null,\n    currency: req.currency || 'EUR',\n    payment_direction: req.payment_direction || 'debit',\n    payment_method: req.payment_method || 'unknown',\n    transaction_date: req.transaction_date || null,\n    transaction_time: req.transaction_time || null,\n    booking_date: req.booking_date || null\n  },\n  stage1_n8n_assessment: {\n    merchant: redactForAi(stage1.merchant || ''),\n    category: stage1.category || 'Other',\n    flow_type: stage1.flow_type || 'unknown',\n    confidence: Number(stage1.confidence || 0),\n    evidence: Array.isArray(stage1.evidence) ? stage1.evidence.map(e => redactForAi(typeof e === 'string' ? e : (e.signal + ': ' + e.detail))) : [],\n    uncertainty: redactForAi(stage1.uncertainty || '')\n  },\n  allowed_categories: allowedCategories\n};\n\nconst auditSystemPrompt = [\n  'You are an independent financial transaction auditor for a personal Expense Analyzer (Stage 2 of a 3-stage dual-verification pipeline).',\n  'Your job is to INDEPENDENTLY investigate the merchant, flow type, and category from the sanitized transaction data, and critically audit Stage 1.',\n  'CRITICAL RULES:',\n  '1. Do NOT automatically agree with Stage 1. Actively challenge wrong merchant extraction (e.g. generic descriptors like ABRECHNUNG KARTE or PSPs), questionable category assumptions, and overconfident scores.',\n  '2. Never invent missing merchant names, IBANs, card numbers, dates, or purchase details.',\n  '3. If the payment went through PayPal/PSP or a person-to-person transfer without clear purchase evidence, lower confidence and recommend request_clarification.',\n  '4. Return ONLY valid JSON matching the required schema with no markdown fences.'\n].join('\\n');\n\nconst auditUserPrompt = privacyFilteredPayload ? JSON.stringify({\n  task: 'Independently classify this transaction and critically audit Stage 1.',\n  input: privacyFilteredPayload,\n  required_json_schema: {\n    independent_merchant: 'string',\n    independent_category: 'string (from allowed_categories, or Income / Refund / Own Transfer)',\n    independent_flow_type: 'expense | refund | income | own_transfer | unknown',\n    independent_confidence: 'number (0-100)',\n    agrees_with_stage1: 'boolean',\n    supporting_evidence: ['string'],\n    contradictory_evidence: ['string'],\n    recommendation: 'auto_confirm | request_clarification | investigate_further',\n    reason: 'string'\n  }\n}) : '';\n\nconst hasOfflineTestResp = req.testStage2AuditResponse !== undefined && req.testStage2AuditResponse !== null;\nconst hasSimulatedErr = Boolean(req._simulate_gemini_api_error);\nconst callLiveGemini = Boolean(\n  !skipReason &&\n  !hasOfflineTestResp &&\n  !hasSimulatedErr &&\n  (aiEnabled || isExplicitSyntheticLiveTest)\n);\n\nreturn [{\n  json: {\n    ai_enabled: aiEnabled,\n    ai_provider: aiProvider,\n    model_selected: 'models/gemini-3-flash-preview',\n    is_synthetic_live_test: isExplicitSyntheticLiveTest,\n    call_live_gemini: callLiveGemini,\n    skip_status: skipStatus || (!callLiveGemini && !hasOfflineTestResp && !hasSimulatedErr ? 'disabled_by_setting' : null),\n    skip_reason: skipReason || (!callLiveGemini && !hasOfflineTestResp && !hasSimulatedErr ? 'Google Gemini audit is disabled (settings.ai_enabled=false).' : null),\n    has_offline_test_response: hasOfflineTestResp,\n    offline_test_response: hasOfflineTestResp ? req.testStage2AuditResponse : null,\n    simulated_api_error: hasSimulatedErr ? String(req._simulate_gemini_api_error) : null,\n    allowed_categories: allowedCategories,\n    privacy_filtered_payload: privacyFilteredPayload,\n    audit_system_prompt: auditSystemPrompt,\n    audit_user_prompt: auditUserPrompt\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "2f73ac6c-d86d-4cbe-99a5-70d33451e9a2",
+      "name": "Should Call Live Gemini?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        700,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.call_live_gemini }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "b10a78ca-de09-47aa-8e96-03244fa03d60",
+      "name": "Google Gemini Independent Audit",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        940,
+        200
+      ],
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_GEMINI_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "models/gemini-3-flash-preview"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "={{ $json.audit_user_prompt }}",
+              "role": "user"
+            }
+          ]
+        },
+        "simplify": true,
+        "jsonOutput": true,
+        "options": {
+          "systemMessage": "={{ $json.audit_system_prompt }}",
+          "temperature": 0.1,
+          "maxOutputTokens": 2048,
+          "includeMergedResponse": true
+        }
+      }
+    },
+    {
+      "id": "1eb63c30-76a4-4441-a4a7-303b34a715e7",
+      "name": "Parse, Validate and Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst prep = $('Privacy Filter, Guard and Prompt Builder').first()?.json || {};\nconst incoming = $input.first()?.json || {};\nconst allowedCategories = Array.isArray(prep.allowed_categories) ? prep.allowed_categories : [];\n\nfunction sanitizeErr(s) {\n  return String(s || 'Unknown Gemini error')\n    .replace(/key=[A-Za-z0-9_\\-]+/gi, 'key=[REDACTED]')\n    .replace(/AIza[0-9A-Za-z_\\-]{20,}/g, '[REDACTED_API_KEY]')\n    .replace(/\\b[A-Z]{2}\\d{2}[A-Z0-9]{10,30}\\b/g, '[REDACTED_IBAN]')\n    .replace(/\\b\\d{13,19}\\b/g, '[REDACTED_CARD]');\n}\n\nfunction stripMarkdownFences(rawText) {\n  let s = String(rawText || '').trim();\n  const fenceMatch = s.match(/^\\`\\`\\`(?:json)?\\s*([\\s\\S]*?)\\s*\\`\\`\\`$/i);\n  if (fenceMatch) s = fenceMatch[1].trim();\n  return s;\n}\n\nfunction validateAuditResponse(resp) {\n  if (!resp || typeof resp !== 'object' || Array.isArray(resp)) {\n    return { valid: false, error: 'Non-object Gemini audit response' };\n  }\n  const required = [\n    'independent_merchant',\n    'independent_category',\n    'independent_flow_type',\n    'independent_confidence',\n    'agrees_with_stage1',\n    'supporting_evidence',\n    'contradictory_evidence',\n    'recommendation',\n    'reason'\n  ];\n  for (const k of required) {\n    if (!(k in resp)) return { valid: false, error: 'Missing required audit field: ' + k };\n  }\n  const validFlows = ['expense', 'refund', 'income', 'own_transfer', 'unknown'];\n  if (!validFlows.includes(resp.independent_flow_type)) return { valid: false, error: 'Invalid independent_flow_type' };\n  const validRecs = ['auto_confirm', 'request_clarification', 'investigate_further'];\n  if (!validRecs.includes(resp.recommendation)) return { valid: false, error: 'Invalid recommendation' };\n  const score = Number(resp.independent_confidence);\n  if (isNaN(score) || score < 0 || score > 100) return { valid: false, error: 'independent_confidence out of range 0-100' };\n  if (typeof resp.agrees_with_stage1 !== 'boolean') return { valid: false, error: 'agrees_with_stage1 must be boolean' };\n  if (!Array.isArray(resp.supporting_evidence) || !Array.isArray(resp.contradictory_evidence)) {\n    return { valid: false, error: 'supporting_evidence and contradictory_evidence must be arrays' };\n  }\n  const nonExpenseCats = ['Income', 'Refund', 'Own Transfer', 'Uncategorized'];\n  if (resp.independent_flow_type === 'expense' && !allowedCategories.includes(resp.independent_category)) {\n    return { valid: false, error: 'independent_category not in allowed_categories: ' + resp.independent_category };\n  }\n  if (resp.independent_flow_type !== 'expense' && !nonExpenseCats.includes(resp.independent_category) && !allowedCategories.includes(resp.independent_category)) {\n    return { valid: false, error: 'Unrecognized category for non-expense flow: ' + resp.independent_category };\n  }\n  const serialized = JSON.stringify(resp);\n  if (/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/.test(serialized) || /\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/.test(serialized)) {\n    return { valid: false, error: 'AI output contained unmasked IBAN or card-like digit sequence' };\n  }\n  return { valid: true, sanitized: resp };\n}\n\n// 1. Pre-Gemini policy skip or disabled_by_setting\nif (prep.skip_status) {\n  return [{\n    json: {\n      stage: 'stage2_gemini_independent_audit',\n      status: prep.skip_status,\n      ai_used: false,\n      ai_enabled: prep.ai_enabled,\n      ai_provider: prep.ai_provider,\n      model_used: prep.model_selected,\n      reason: prep.skip_reason,\n      privacy_filtered_payload: prep.privacy_filtered_payload,\n      audit_result: null,\n      fallback_to_deterministic: true\n    }\n  }];\n}\n\n// 2. Simulated API failure OR real Google Gemini node error branch\nif (prep.simulated_api_error || incoming.error) {\n  const errText = sanitizeErr(prep.simulated_api_error || incoming.error?.message || incoming.error);\n  return [{\n    json: {\n      stage: 'stage2_gemini_independent_audit',\n      status: 'api_error',\n      ai_used: Boolean(prep.call_live_gemini),\n      ai_enabled: prep.ai_enabled,\n      ai_provider: prep.ai_provider,\n      model_used: prep.model_selected,\n      error: errText,\n      audit_result: null,\n      fallback_to_deterministic: true\n    }\n  }];\n}\n\n// 3. Extract raw candidate text (from live Gemini response OR offline testStage2AuditResponse)\nlet rawCandidate = null;\nif (prep.has_offline_test_response) {\n  rawCandidate = prep.offline_test_response;\n} else if (typeof incoming.mergedResponse === 'string' && incoming.mergedResponse.trim()) {\n  rawCandidate = incoming.mergedResponse;\n} else if (Array.isArray(incoming.content?.parts)) {\n  rawCandidate = incoming.content.parts.map(p => (typeof p?.text === 'string' ? p.text : '')).join('');\n} else if (Array.isArray(incoming.candidates?.[0]?.content?.parts)) {\n  rawCandidate = incoming.candidates[0].content.parts.map(p => (typeof p?.text === 'string' ? p.text : '')).join('');\n} else if (typeof incoming.text === 'string') {\n  rawCandidate = incoming.text;\n}\n\nlet parsed = null;\nlet parseError = null;\nif (rawCandidate && typeof rawCandidate === 'object') {\n  parsed = rawCandidate;\n} else if (typeof rawCandidate === 'string') {\n  const cleaned = stripMarkdownFences(rawCandidate);\n  try {\n    parsed = JSON.parse(cleaned);\n  } catch (e) {\n    parseError = 'Invalid JSON from Gemini: ' + e.message;\n  }\n} else {\n  parseError = 'Empty or unreadable response from Gemini';\n}\n\nconst check = parseError ? { valid: false, error: parseError } : validateAuditResponse(parsed);\n\nreturn [{\n  json: {\n    stage: 'stage2_gemini_independent_audit',\n    status: check.valid ? 'completed' : 'validation_failed',\n    ai_used: Boolean(prep.call_live_gemini),\n    test_mode: Boolean(prep.has_offline_test_response || prep.is_synthetic_live_test),\n    ai_enabled: prep.ai_enabled,\n    ai_provider: prep.ai_provider,\n    model_used: prep.model_selected,\n    privacy_filtered_payload: prep.privacy_filtered_payload,\n    schema_validation: check,\n    error: check.valid ? null : check.error,\n    audit_result: check.valid ? check.sanitized : null,\n    fallback_to_deterministic: !check.valid\n  }\n}];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Receive AI Classification Request": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "node": "Privacy Filter, Guard and Prompt Builder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Privacy Filter, Guard and Prompt Builder": {
+      "main": [
+        [
+          {
+            "node": "Should Call Live Gemini?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Call Live Gemini?": {
+      "main": [
+        [
+          {
+            "node": "Google Gemini Independent Audit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse, Validate and Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Independent Audit": {
+      "main": [
+        [
+          {
+            "node": "Parse, Validate and Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse, Validate and Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Berlin",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "bxArCa18NQexY3SX",
+    "executionTimeout": 45,
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}

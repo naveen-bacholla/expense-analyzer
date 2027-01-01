@@ -1,0 +1,51 @@
+# Expense Analyzer: n8n + FastAPI service on a private Docker network.
+# Copy .env.example to .env and fill in the values before running: docker compose up -d --build
+services:
+  expense-analyzer-api:
+    build: .
+    image: expense-analyzer-api:latest
+    container_name: expense-analyzer-api
+    restart: unless-stopped
+    environment:
+      ENGINE_API_KEY: ${ENGINE_API_KEY}
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - ./data/app_state:/app/app_state
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1"]
+    networks: [expense-analyzer]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:${N8N_VERSION:-latest}
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      # Only reachable from the VM itself; use an SSH tunnel to open the editor.
+      - "127.0.0.1:5678:5678"
+    environment:
+      GENERIC_TIMEZONE: ${TZ:-Europe/Berlin}
+      TZ: ${TZ:-Europe/Berlin}
+      N8N_HOST: localhost
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      # Code nodes sign Enable Banking requests (crypto) and read the private key file (fs).
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto,fs
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      ENABLE_BANKING_APP_ID: ${ENABLE_BANKING_APP_ID:-}
+      ENABLE_BANKING_PEM_PATH: /run/secrets/enablebanking/enablebanking.pem
+    volumes:
+      - n8n_data:/home/node/.n8n
+      # Custom nodes: Telegram polling and dynamic inline keyboards.
+      - ./n8n/custom:/home/node/.n8n/custom:ro
+      # Enable Banking RSA private key (never commit this file).
+      - ./secrets/enablebanking:/run/secrets/enablebanking:ro
+      - ./workflows:/workflows:ro
+    networks: [expense-analyzer]
+
+networks:
+  expense-analyzer:
+    name: expense-analyzer
+
+volumes:
+  n8n_data:

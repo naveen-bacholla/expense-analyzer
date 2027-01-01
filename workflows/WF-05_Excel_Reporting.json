@@ -1,0 +1,363 @@
+{
+  "id": "k9tgnr0IJFfBMn9t",
+  "name": "WF-05 — Excel Reporting",
+  "active": false,
+  "nodes": [
+    {
+      "id": "57cdf500-7474-44a3-a673-bd21a50200e2",
+      "name": "Manual Export",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "ebcd65fa-b78a-4fa1-8eae-0e965f5054f3",
+      "name": "Load Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        272,
+        224
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "18efae42-94ea-4d7d-b5d3-ab7c3fad6957",
+      "name": "Load Transactions",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        496,
+        224
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID",
+          "cachedResultName": "transactions"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "dc339f11-90eb-42ee-ba2e-fb28a9447669",
+      "name": "Load Category Rules",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        224
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CATEGORY_RULES_TABLE_ID",
+          "cachedResultName": "category_rules"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "e494146d-05ed-4d5b-840f-f04aef40adb0",
+      "name": "Build 7-Sheet XLSX Workbook",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nlet req = {};\ntry { req = $('Receive Export Request').first()?.json || {}; } catch (e) {}\n\nconst settingsRows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\nconst txRows = $('Load Transactions').all().map(i => i.json).filter(r => r && r.id != null && r.review_status !== 'duplicate');\n\n// Split payments: count only the owner's share of a split expense.\nlet splitShares = {};\ntry { const ss = $('Load Split Shares').first()?.json; if (ss && ss.shares) splitShares = ss.shares; } catch (e) {}\nconst splitInfo = (t) => { const sh = splitShares[String(t.id)]; return (sh && t.flow_type === 'expense') ? sh : null; };\nconst ruleRows = $('Load Category Rules').all().map(i => i.json).filter(r => r && r.id != null);\nconst researchRows = $('Load Merchant Research').all().map(i => i.json).filter(r => r && r.id != null);\n\nconst settings = {};\nfor (const r of settingsRows) settings[r.setting_key] = r.setting_value;\n\nconst baseCurrency = (settings.base_currency || 'EUR').toUpperCase();\nconst warnPct = Number(settings.budget_warn_pct || 80);\nconst critPct = Number(settings.budget_critical_pct || 100);\nconst budgetRaw = String(settings.weekly_budget_limit || '').trim();\nconst weeklyBudget = budgetRaw !== '' && !isNaN(Number(budgetRaw)) && Number(budgetRaw) > 0 ? Number(budgetRaw) : null;\nconst dryRun = req.dry_run != null ? Boolean(req.dry_run) : (String(settings.dry_run_telegram || 'true').toLowerCase() === 'true');\nconst chatId = req.chat_id || settings.authorized_telegram_chat_id || '';\nconst allowedCats = (() => { try { return JSON.parse(settings.allowed_categories || '[]'); } catch (e) { return []; } })();\n\nconst maskSensitive = (s) => {\n  if (!s) return '';\n  return String(s)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, (m) => {\n      const c = m.replace(/\\s+/g, '');\n      return c.slice(0, 4) + ' **** **** **** ' + c.slice(-4);\n    })\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{10,20}\\d)/gi, (_, pfx, num) => pfx + '**** **** **** ' + num.replace(/\\D/g, '').slice(-4))\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return d.length >= 13 ? ('**** **** **** ' + d.slice(-4)) : m;\n    })\n    .replace(/(Vertr-?Kontonr\\.?\\s*|Kontonr\\.?\\s*|Beitragsnr\\.?\\s*|Kunden-?Nr\\.?\\s*)([A-Z0-9-]{6,24})/gi, (_, pfx, num) => pfx + '****' + num.slice(-4));\n};\n\nfunction getIsoWeekFromYmd(dateStr) {\n  if (!dateStr || !/^\\d{4}-\\d{2}-\\d{2}$/.test(dateStr)) return '';\n  const [y, m, d] = dateStr.split('-').map(Number);\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  const dayNum = dt.getUTCDay() || 7;\n  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);\n  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));\n  const weekNo = Math.ceil((((dt - yearStart) / 86400000) + 1) / 7);\n  return dt.getUTCFullYear() + '-W' + String(weekNo).padStart(2, '0');\n}\n\nconst txDateOf = (t) => String(t.transaction_date || t.effective_date || t.booking_date || '');\nconst txWeekOf = (t) => {\n  const d = txDateOf(t);\n  return /^\\d{4}-\\d{2}-\\d{2}$/.test(d) ? getIsoWeekFromYmd(d) : (t.iso_week || 'Unknown');\n};\nconst txMonthOf = (t) => {\n  const d = txDateOf(t);\n  return /^\\d{4}-\\d{2}/.test(d) ? d.slice(0, 7) : (t.month_key || 'Unknown');\n};\n\nconst r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;\n\nconst formatSources = (srcJson) => {\n  if (!srcJson) return '';\n  try {\n    const arr = JSON.parse(srcJson);\n    if (!Array.isArray(arr) || !arr.length) return '';\n    return arr.map(s => (typeof s === 'string' ? s : (s.url + (s.source_type ? (' [' + s.source_type + ']') : '')))).join('; ');\n  } catch (e) {\n    return '';\n  }\n};\n\n// Food budget: only confirmed groceries and eating-out expenses.\nconst FOOD_BUDGET_CATEGORIES = ['groceries','dining & coffee','dining','eating out','food & dining'];\nconst isFoodBudgetCategory = (c) => FOOD_BUDGET_CATEGORIES.includes(String(c || '').trim().toLowerCase());\nconst isFoodBudgetTx = (t) => {\n  if (!t || t.review_status === 'duplicate') return false;\n  if (t.review_status !== 'auto_categorized' && t.review_status !== 'user_confirmed') return false;\n  if (t.flow_type !== 'expense' || !isFoodBudgetCategory(t.final_category)) return false;\n  if (String(t.payment_direction || 'debit').toLowerCase() === 'credit') return false;\n  if ([t.is_own_transfer,t.is_income,t.is_refund].some(v => v === true || v === 1 || v === '1' || v === 'true')) return false;\n  if (t.source_channel === 'gmail' && !String(t.extracted_merchant || t.counterparty_name || '').trim() && /DB InfoServices/i.test(String(t.description || ''))) return false;\n  return true;\n};\n\nconst sortedTx = txRows.slice().sort((a, b) => txDateOf(b).localeCompare(txDateOf(a)) || (Number(b.id) - Number(a.id)));\n\nconst txHeaders = ['ID', 'Transaction Date', 'Transaction Time', 'Booking Date', 'Value Date', 'ISO Week', 'Month', 'Direction', 'Flow Type', 'Amount', 'Currency', 'Amount (' + baseCurrency + ')', 'Extracted Merchant', 'Raw Counterparty', 'Category', 'Purpose', 'Payment Method', 'Masked IBAN', 'BIC', 'Bank', 'PSP/Shared?', 'Description', 'Reference', 'Confidence %', 'Review Status', 'Recurring?', 'Source', 'AI Research Status', 'Research Explanation', 'Evidence Sources', 'Split?', 'Your Share (' + baseCurrency + ')', 'Friends Owe (' + baseCurrency + ')'];\nconst txTypes = ['num', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'cur', 'str', 'cur', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'num', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'cur', 'cur'];\nconst txSheetRows = sortedTx.map(t => [\n  t.id,\n  txDateOf(t),\n  t.transaction_time || '',\n  t.booking_date || '',\n  t.value_date || '',\n  txWeekOf(t),\n  txMonthOf(t),\n  t.payment_direction || '',\n  t.flow_type || '',\n  r2(t.amount),\n  t.currency || baseCurrency,\n  t.amount_base != null ? r2(t.amount_base) : '',\n  maskSensitive(t.extracted_merchant || t.counterparty_name || ''),\n  maskSensitive(t.counterparty_name || ''),\n  t.final_category || 'Uncategorized',\n  maskSensitive(t.purpose_note || ''),\n  t.payment_method || '',\n  maskSensitive(t.counterparty_iban || ''),\n  t.counterparty_bic || '',\n  t.counterparty_bank_name || '',\n  t.is_psp_intermediary ? 'Yes' : 'No',\n  maskSensitive(t.description || ''),\n  maskSensitive(t.payment_reference || ''),\n  t.confidence_score != null ? Number(t.confidence_score) : 0,\n  t.review_status || '',\n  t.is_recurring ? 'Yes' : 'No',\n  t.source_channel || '',\n  t.ai_research_status || '',\n  maskSensitive(t.ai_research_summary || ''),\n  formatSources(t.ai_research_sources_json),\n  splitInfo(t) ? 'Yes' : '',\n  splitInfo(t) ? r2(splitInfo(t).own_share) : '',\n  splitInfo(t) ? r2(Math.max(0, Math.abs(Number(t.amount_base ?? t.amount ?? 0)) - Number(splitInfo(t).own_share || 0))) : ''\n]);\n\nconst catRuleHeaders = ['Type', 'Category', 'Rule Name', 'Match Field', 'Match Type', 'Pattern', 'Flow Type', 'Confidence Weight', 'Priority', 'Source', 'Active', 'Hit Count'];\nconst catRuleTypes = ['str', 'str', 'str', 'str', 'str', 'str', 'str', 'num', 'num', 'str', 'str', 'num'];\nconst catRuleRows = [\n  ...allowedCats.map(c => ['Starter Category', c, '', '', '', '', 'expense', '', '', 'settings', 'Yes', '']),\n  ...ruleRows.map(r => [\n    'Rule',\n    r.target_category || '',\n    r.rule_name || '',\n    r.match_field || '',\n    r.match_type || '',\n    maskSensitive(r.match_pattern || ''),\n    r.target_flow_type || '',\n    Number(r.confidence_weight || 0),\n    Number(r.priority || 0),\n    r.source || '',\n    r.active === false ? 'No' : 'Yes',\n    Number(r.hit_count || 0)\n  ])\n];\n\nconst weekMap = {};\nconst monthMap = {};\nconst catMap = {};\nconst nowMonth = new Date().toISOString().slice(0, 7);\nconst prevMonthDate = new Date();\nprevMonthDate.setUTCMonth(prevMonthDate.getUTCMonth() - 1);\nconst prevMonth = prevMonthDate.toISOString().slice(0, 7);\nlet totalConfirmedSpend = 0;\n\nfor (const t of sortedTx) {\n  const wk = txWeekOf(t) || 'Unknown';\n  const mo = txMonthOf(t) || 'Unknown';\n  if (!weekMap[wk]) weekMap[wk] = { week: wk, food: 0, foodRefunds: 0, expenses: 0, refunds: 0, income: 0, transfers: 0, pendingAmt: 0, pendingCnt: 0, txCnt: 0 };\n  if (!monthMap[mo]) monthMap[mo] = { month: mo, expenses: 0, refunds: 0, income: 0, transfers: 0, txCnt: 0, weeks: {} };\n\n  weekMap[wk].txCnt++;\n  monthMap[mo].txCnt++;\n  monthMap[mo].weeks[wk] = true;\n\n  const amt = (String(t.currency || baseCurrency).toUpperCase() === baseCurrency)\n    ? Math.abs(Number(t.amount || 0))\n    : (t.amount_base != null ? Math.abs(Number(t.amount_base)) : 0);\n  const sp = splitInfo(t);\n  const spendAmt = sp ? Math.abs(Number(sp.own_share || 0)) : amt;\n\n  if (t.flow_type === 'own_transfer' || t.is_own_transfer) {\n    weekMap[wk].transfers += amt;\n    monthMap[mo].transfers += amt;\n  } else if (t.flow_type === 'income' || t.is_income) {\n    weekMap[wk].income += amt;\n    monthMap[mo].income += amt;\n  } else if (t.flow_type === 'refund' || t.is_refund) {\n    weekMap[wk].refunds += amt;\n    monthMap[mo].refunds += amt;\n  } else if (t.review_status === 'auto_categorized' || t.review_status === 'user_confirmed') {\n    if (t.flow_type === 'expense') {\n      weekMap[wk].expenses += spendAmt;\n      monthMap[mo].expenses += spendAmt;\n      if (isFoodBudgetTx(t)) weekMap[wk].food += spendAmt;\n      totalConfirmedSpend += spendAmt;\n      const cat = t.final_category || 'Other';\n      if (!catMap[cat]) catMap[cat] = { cat, total: 0, cnt: 0, curMonth: 0, prevMonth: 0 };\n      catMap[cat].total += spendAmt;\n      catMap[cat].cnt++;\n      if (mo === nowMonth) catMap[cat].curMonth += spendAmt;\n      if (mo === prevMonth) catMap[cat].prevMonth += spendAmt;\n    }\n  } else if (t.review_status === 'pending_clarification' && t.payment_direction === 'debit') {\n    weekMap[wk].pendingCnt++;\n    weekMap[wk].pendingAmt += spendAmt;\n  }\n}\n\nconst weeksSortedAsc = Object.values(weekMap).sort((a, b) => a.week.localeCompare(b.week));\nconst weeksSortedDesc = weeksSortedAsc.slice().reverse();\n\nconst wkHeaders = ['ISO Week', 'Confirmed Expenses', 'Refunds', 'Net Expenses', 'Income', 'Own Transfers', 'Weekly Budget', 'Confirmed Remaining', '% Budget Used', 'Pending Count', 'Pending Amount', 'Tx Count'];\nconst wkTypes = ['str', 'cur', 'cur', 'cur', 'cur', 'cur', 'cur', 'cur', 'pct', 'num', 'cur', 'num'];\nconst wkRows = weeksSortedDesc.map(w => {\n  const rem = weeklyBudget != null ? r2(weeklyBudget - w.food) : '';\n  const pct = weeklyBudget != null ? (w.food / weeklyBudget) : '';\n  return [w.week, r2(w.expenses), r2(w.refunds), r2(w.expenses - w.refunds), r2(w.income), r2(w.transfers), weeklyBudget != null ? r2(weeklyBudget) : '', rem, pct, w.pendingCnt, r2(w.pendingAmt), w.txCnt];\n});\n\nconst moHeaders = ['Month', 'Confirmed Expenses', 'Refunds', 'Net Expenses', 'Income', 'Net Cashflow', 'Own Transfers', 'Tx Count', 'Active Weeks', 'Avg Weekly Spend'];\nconst moTypes = ['str', 'cur', 'cur', 'cur', 'cur', 'cur', 'cur', 'num', 'num', 'cur'];\nconst moRows = Object.values(monthMap).sort((a, b) => b.month.localeCompare(a.month)).map(m => {\n  const wkCount = Math.max(1, Object.keys(m.weeks).length);\n  const netExp = m.expenses - m.refunds;\n  return [m.month, r2(m.expenses), r2(m.refunds), r2(netExp), r2(m.income), r2(m.income - netExp), r2(m.transfers), m.txCnt, wkCount, r2(m.expenses / wkCount)];\n});\n\nconst catHeaders = ['Category', 'Total Confirmed Spend', 'Share of Spend', 'Tx Count', 'Avg Transaction', 'Current Month (' + nowMonth + ')', 'Previous Month (' + prevMonth + ')'];\nconst catTypes = ['str', 'cur', 'pct', 'num', 'cur', 'cur', 'cur'];\nconst catRows = Object.values(catMap).sort((a, b) => b.total - a.total).map(c => [\n  c.cat,\n  r2(c.total),\n  totalConfirmedSpend > 0 ? (c.total / totalConfirmedSpend) : 0,\n  c.cnt,\n  c.cnt > 0 ? r2(c.total / c.cnt) : 0,\n  r2(c.curMonth),\n  r2(c.prevMonth)\n]);\n\nconst budHeaders = ['ISO Week', 'Weekly Budget', 'Groceries & Eating Out', 'Pending Exposure', 'Confirmed Remaining', 'Remaining After Pending', '% Used', 'Status', '4-Week Rolling Avg'];\nconst budTypes = ['str', 'cur', 'cur', 'cur', 'cur', 'cur', 'pct', 'str', 'cur'];\nconst budRowsAsc = weeksSortedAsc.map((w, idx) => {\n  const windowSlice = weeksSortedAsc.slice(Math.max(0, idx - 3), idx + 1);\n  const rollAvg = windowSlice.reduce((acc, x) => acc + x.food, 0) / windowSlice.length;\n  let status = 'Unconfigured';\n  let pct = '';\n  let rem = '';\n  let remPend = '';\n  if (weeklyBudget != null) {\n    const p100 = (w.food / weeklyBudget) * 100;\n    pct = w.food / weeklyBudget;\n    rem = r2(weeklyBudget - w.food);\n    remPend = r2(weeklyBudget - w.food - 0);\n    status = p100 >= critPct ? 'Exceeded' : (p100 >= warnPct ? 'Approaching' : 'On Track');\n  }\n  return [w.week, weeklyBudget != null ? r2(weeklyBudget) : '', r2(w.food), r2(0), rem, remPend, pct, status, r2(rollAvg)];\n});\nconst budRows = budRowsAsc.reverse();\n\nconst pendHeaders = ['ID', 'Transaction Date', 'Transaction Time', 'Booking Date', 'Direction', 'Amount', 'Currency', 'Extracted Merchant', 'Raw Counterparty', 'Masked IBAN', 'Bank', 'PSP/Shared?', 'Description', 'Reference', 'Suggested Category', 'Confidence %', 'AI Research Status', 'Research Summary', 'Classification Reason'];\nconst pendTypes = ['num', 'str', 'str', 'str', 'str', 'cur', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'num', 'str', 'str', 'str'];\nconst pendRows = sortedTx.filter(t => t.review_status === 'pending_clarification').map(t => [\n  t.id,\n  txDateOf(t),\n  t.transaction_time || '',\n  t.booking_date || '',\n  t.payment_direction || '',\n  r2(t.amount),\n  t.currency || baseCurrency,\n  maskSensitive(t.extracted_merchant || t.counterparty_name || ''),\n  maskSensitive(t.counterparty_name || ''),\n  maskSensitive(t.counterparty_iban || ''),\n  t.counterparty_bank_name || '',\n  t.is_psp_intermediary ? 'Yes' : 'No',\n  maskSensitive(t.description || ''),\n  maskSensitive(t.payment_reference || ''),\n  t.suggested_category || 'Other',\n  Number(t.confidence_score || 0),\n  t.ai_research_status || '',\n  maskSensitive(t.ai_research_summary || ''),\n  maskSensitive(t.classification_reason || '')\n]);\n\nconst resHeaders = ['ID', 'Merchant Name', 'Normalized Name', 'Aliases', 'Business Description', 'Suggested Category', 'Confidence %', 'Decision Status', 'User Confirmed?', 'Source Type', 'Source URLs', 'Research Date', 'Explanation', 'Provider'];\nconst resTypes = ['num', 'str', 'str', 'str', 'str', 'str', 'num', 'str', 'str', 'str', 'str', 'str', 'str', 'str'];\nconst resSheetRows = researchRows.map(r => [\n  r.id,\n  maskSensitive(r.merchant_name || ''),\n  r.normalized_merchant_name || '',\n  r.merchant_aliases || '',\n  maskSensitive(r.business_description || ''),\n  r.suggested_category || '',\n  Number(r.confidence_score || 0),\n  r.decision_status || '',\n  r.user_confirmed ? 'Yes' : 'No',\n  r.source_type || '',\n  formatSources(r.source_urls),\n  r.research_date ? String(r.research_date).slice(0, 10) : '',\n  maskSensitive(r.classification_explanation || ''),\n  r.provider_used || ''\n]);\n\nfunction crc32(buf) {\n  let c = 0xFFFFFFFF;\n  for (let i = 0; i < buf.length; i++) {\n    c ^= buf[i];\n    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & (-(c & 1)));\n  }\n  return (c ^ 0xFFFFFFFF) >>> 0;\n}\n\nfunction buildZip(entries) {\n  const localParts = [], centralParts = [];\n  let offset = 0;\n  for (const e of entries) {\n    const nameBuf = Buffer.from(e.name, 'utf8');\n    const dataBuf = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data, 'utf8');\n    const crc = crc32(dataBuf);\n    const size = dataBuf.length;\n\n    const local = Buffer.alloc(30 + nameBuf.length);\n    local.writeUInt32LE(0x04034b50, 0);\n    local.writeUInt16LE(20, 4);\n    local.writeUInt16LE(0x0800, 6);\n    local.writeUInt16LE(0, 8);\n    local.writeUInt16LE(0, 10);\n    local.writeUInt16LE(0x5421, 12);\n    local.writeUInt32LE(crc, 14);\n    local.writeUInt32LE(size, 18);\n    local.writeUInt32LE(size, 22);\n    local.writeUInt16LE(nameBuf.length, 26);\n    local.writeUInt16LE(0, 28);\n    nameBuf.copy(local, 30);\n    localParts.push(local, dataBuf);\n\n    const central = Buffer.alloc(46 + nameBuf.length);\n    central.writeUInt32LE(0x02014b50, 0);\n    central.writeUInt16LE(20, 4);\n    central.writeUInt16LE(20, 6);\n    central.writeUInt16LE(0x0800, 8);\n    central.writeUInt16LE(0, 10);\n    central.writeUInt16LE(0, 12);\n    central.writeUInt16LE(0x5421, 14);\n    central.writeUInt32LE(crc, 16);\n    central.writeUInt32LE(size, 20);\n    central.writeUInt32LE(size, 24);\n    central.writeUInt16LE(nameBuf.length, 28);\n    central.writeUInt16LE(0, 30);\n    central.writeUInt16LE(0, 32);\n    central.writeUInt16LE(0, 34);\n    central.writeUInt16LE(0, 36);\n    central.writeUInt32LE(0, 38);\n    central.writeUInt32LE(offset, 42);\n    nameBuf.copy(central, 46);\n    centralParts.push(central);\n    offset += local.length + dataBuf.length;\n  }\n  const centralBuf = Buffer.concat(centralParts);\n  const eocd = Buffer.alloc(22);\n  eocd.writeUInt32LE(0x06054b50, 0);\n  eocd.writeUInt16LE(0, 4);\n  eocd.writeUInt16LE(0, 6);\n  eocd.writeUInt16LE(entries.length, 8);\n  eocd.writeUInt16LE(entries.length, 10);\n  eocd.writeUInt32LE(centralBuf.length, 12);\n  eocd.writeUInt32LE(offset, 16);\n  eocd.writeUInt16LE(0, 20);\n  return Buffer.concat([...localParts, centralBuf, eocd]);\n}\n\nfunction xmlEsc(v) {\n  return String(v == null ? '' : v)\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;')\n    .replace(/'/g, '&apos;')\n    .replace(/[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]/g, '');\n}\n\nfunction colLetter(n) {\n  let s = '', x = n + 1;\n  while (x > 0) {\n    const r = (x - 1) % 26;\n    s = String.fromCharCode(65 + r) + s;\n    x = Math.floor((x - 1) / 26);\n  }\n  return s;\n}\n\nfunction buildSheetXml(headers, rows, colTypes) {\n  const lines = [\n    '<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>',\n    '<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>'\n  ];\n  let hCells = '';\n  for (let c = 0; c < headers.length; c++) {\n    hCells += '<c r=\"' + colLetter(c) + '1\" t=\"inlineStr\" s=\"1\"><is><t>' + xmlEsc(headers[c]) + '</t></is></c>';\n  }\n  lines.push('<row r=\"1\">' + hCells + '</row>');\n  for (let r = 0; r < rows.length; r++) {\n    const row = rows[r], rIdx = r + 2;\n    let cells = '';\n    for (let c = 0; c < headers.length; c++) {\n      const val = row[c], ref = colLetter(c) + rIdx, cType = (colTypes && colTypes[c]) || 'str';\n      if (val === null || val === undefined || val === '') continue;\n      if ((cType === 'num' || cType === 'cur' || cType === 'pct') && !isNaN(Number(val))) {\n        const sId = cType === 'cur' ? '2' : (cType === 'pct' ? '3' : '0');\n        cells += '<c r=\"' + ref + '\" t=\"n\" s=\"' + sId + '\"><v>' + Number(val) + '</v></c>';\n      } else {\n        cells += '<c r=\"' + ref + '\" t=\"inlineStr\"><is><t>' + xmlEsc(val) + '</t></is></c>';\n      }\n    }\n    lines.push('<row r=\"' + rIdx + '\">' + cells + '</row>');\n  }\n  lines.push('</sheetData></worksheet>');\n  return lines.join('');\n}\n\nconst sheets = [\n  { name: 'Transactions', headers: txHeaders, types: txTypes, rows: txSheetRows },\n  { name: 'Categories_Rules', headers: catRuleHeaders, types: catRuleTypes, rows: catRuleRows },\n  { name: 'Weekly_Summary', headers: wkHeaders, types: wkTypes, rows: wkRows },\n  { name: 'Monthly_Summary', headers: moHeaders, types: moTypes, rows: moRows },\n  { name: 'Category_Breakdown', headers: catHeaders, types: catTypes, rows: catRows },\n  { name: 'Budget_Tracking', headers: budHeaders, types: budTypes, rows: budRows },\n  { name: 'Pending_Clarification', headers: pendHeaders, types: pendTypes, rows: pendRows },\n  { name: 'Merchant_Research', headers: resHeaders, types: resTypes, rows: resSheetRows }\n];\n\nconst contentTypes = [\n  '<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>',\n  '<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">',\n  '<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>',\n  '<Default Extension=\"xml\" ContentType=\"application/xml\"/>',\n  '<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>',\n  '<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>',\n  ...sheets.map((_, i) => '<Override PartName=\"/xl/worksheets/sheet' + (i + 1) + '.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>'),\n  '</Types>'\n].join('');\n\nconst rootRels = '<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>';\n\nconst workbookXml = [\n  '<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>',\n  '<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>',\n  ...sheets.map((s, i) => '<sheet name=\"' + xmlEsc(s.name.slice(0, 31)) + '\" sheetId=\"' + (i + 1) + '\" r:id=\"rId' + (i + 1) + '\"/>'),\n  '</sheets></workbook>'\n].join('');\n\nconst wbRels = [\n  '<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>',\n  '<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">',\n  ...sheets.map((_, i) => '<Relationship Id=\"rId' + (i + 1) + '\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet' + (i + 1) + '.xml\"/>'),\n  '<Relationship Id=\"rId' + (sheets.length + 1) + '\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>',\n  '</Relationships>'\n].join('');\n\nconst stylesXml = [\n  '<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>',\n  '<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">',\n  '<numFmts count=\"2\"><numFmt numFmtId=\"164\" formatCode=\"#,##0.00\"/><numFmt numFmtId=\"165\" formatCode=\"0.0%\"/></numFmts>',\n  '<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>',\n  '<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>',\n  '<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>',\n  '<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>',\n  '<cellXfs count=\"4\">',\n  '<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>',\n  '<xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/>',\n  '<xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>',\n  '<xf numFmtId=\"165\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>',\n  '</cellXfs></styleSheet>'\n].join('');\n\nconst entries = [\n  { name: '[Content_Types].xml', data: contentTypes },\n  { name: '_rels/.rels', data: rootRels },\n  { name: 'xl/workbook.xml', data: workbookXml },\n  { name: 'xl/_rels/workbook.xml.rels', data: wbRels },\n  { name: 'xl/styles.xml', data: stylesXml },\n  ...sheets.map((s, i) => ({ name: 'xl/worksheets/sheet' + (i + 1) + '.xml', data: buildSheetXml(s.headers, s.rows, s.types) }))\n];\n\nconst xlsxBuf = buildZip(entries);\nconst todayStr = new Date().toISOString().slice(0, 10);\nconst fileName = 'Expense_Analyzer_' + todayStr + '.xlsx';\nconst binData = await this.helpers.prepareBinaryData(xlsxBuf, fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');\n\nconst rowCounts = {};\nfor (const s of sheets) rowCounts[s.name] = s.rows.length;\n\nreturn [{\n  json: {\n    fileName,\n    byteSize: xlsxBuf.length,\n    sheetCount: sheets.length,\n    sheetNames: sheets.map(s => s.name),\n    rowCounts,\n    dry_run: dryRun,\n    chat_id: chatId,\n    should_send_telegram: Boolean(!dryRun && chatId),\n    caption: 'Expense Analyzer Report (' + todayStr + ') — ' + txSheetRows.length + ' transactions, ' + pendRows.length + ' awaiting clarification.'\n  },\n  binary: { data: binData }\n}];\n"
+      }
+    },
+    {
+      "id": "25c79c72-74b7-49e5-ae8d-c197313452a2",
+      "name": "Live Telegram Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1024,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.should_send_telegram }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "bbe0f928-838e-4f48-9a88-d2c3520cbe90",
+      "name": "Send Excel via Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1248,
+        224
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendDocument",
+        "chatId": "={{ $json.chat_id }}",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "additionalFields": {
+          "caption": "={{ $json.caption }}"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "id": "4863df3d-5051-46f7-8fc6-ca70954a970d",
+      "name": "Dry-Run Excel Ready",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1248,
+        416
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ex1",
+              "name": "telegram_sent",
+              "value": false,
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "485655a5-39ea-449c-a3a2-14aeaeed2930",
+      "name": "Receive Export Request",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        192
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "6d9c41e5-47bc-428f-8fe0-50478ad06429",
+      "name": "Load Merchant Research",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        784,
+        224
+      ],
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "cachedResultName": "merchant_research",
+          "mode": "id",
+          "value": "YOUR_MERCHANT_RESEARCH_TABLE_ID"
+        },
+        "operation": "get",
+        "resource": "row",
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "03afb769-50a7-499f-9dd6-cdb9630dd289",
+      "name": "Load Split Shares",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        420
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_ENGINE_API_KEY_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "http://expense-analyzer-api:8080/v1/app/splits/snapshot",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: '' }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Manual Export": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "node": "Load Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Transactions": {
+      "main": [
+        [
+          {
+            "node": "Load Category Rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build 7-Sheet XLSX Workbook": {
+      "main": [
+        [
+          {
+            "node": "Live Telegram Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Live Telegram Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Send Excel via Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dry-Run Excel Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive Export Request": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Category Rules": {
+      "main": [
+        [
+          {
+            "node": "Load Merchant Research",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Merchant Research": {
+      "main": [
+        [
+          {
+            "node": "Load Split Shares",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Split Shares": {
+      "main": [
+        [
+          {
+            "node": "Build 7-Sheet XLSX Workbook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Berlin",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "bxArCa18NQexY3SX"
+  },
+  "pinData": {}
+}

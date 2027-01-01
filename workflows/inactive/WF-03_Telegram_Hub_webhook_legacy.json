@@ -1,0 +1,1976 @@
+{
+  "id": "pJAhcNXwnPAJWoIf",
+  "name": "WF-03 — Telegram Hub",
+  "active": false,
+  "nodes": [
+    {
+      "id": "c259fb86-676a-4af8-87b0-efb720e1e6f1",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        0,
+        576
+      ],
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "id": "a003c561-861d-43df-b85e-f42c4992f6ab",
+      "name": "Load Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        272,
+        800
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "25514d71-0f64-4077-944f-bb34dc5438cb",
+      "name": "Load Transactions",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        496,
+        800
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID",
+          "cachedResultName": "transactions"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "91c1e92e-f242-4903-a804-3bac755254c6",
+      "name": "Load Category Rules",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        800
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CATEGORY_RULES_TABLE_ID",
+          "cachedResultName": "category_rules"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "f559f4cd-7eb4-45a1-a257-163229891a5f",
+      "name": "Load Clarification Queue",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        944,
+        800
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CLARIFICATION_QUEUE_TABLE_ID",
+          "cachedResultName": "clarification_queue"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "a2845581-16bf-4991-ba77-61bad898c907",
+      "name": "Parse and Route Telegram Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        800
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nlet raw = {};\ntry { raw = $('Telegram Trigger').first()?.json || {}; } catch (e) {}\nif (!raw || Object.keys(raw).length === 0) {\n  try { raw = $('Receive Synthetic Telegram Event').first()?.json || {}; } catch (e) {}\n}\n\nconst settingsRows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\nconst txRows = $('Load Transactions').all().map(i => i.json).filter(r => r && r.id != null);\nconst ruleRows = $('Load Category Rules').all().map(i => i.json).filter(r => r && r.id != null);\nconst queueRows = $('Load Clarification Queue').all().map(i => i.json).filter(r => r && r.id != null);\n\nconst settings = {};\nfor (const r of settingsRows) settings[r.setting_key] = r.setting_value;\n\nconst dryRun = raw.dry_run != null ? Boolean(raw.dry_run) : (String(settings.dry_run_telegram || 'true').toLowerCase() === 'true');\nconst baseCurrency = (settings.base_currency || 'EUR').toUpperCase();\nconst authChatId = String(settings.authorized_telegram_chat_id || '').trim();\nconst defaultCats = ['Groceries','Dining & Coffee','Dining','Transport','Rent & Housing','Utilities','Internet / Utilities','Mobile / Telecom','Subscriptions','Shopping','Health','Fitness','Entertainment','Education','Travel','Personal Care','Gifts','Fees & Taxes','Other'];\nconst allowedCats = (() => {\n  try { return Array.from(new Set([...JSON.parse(settings.allowed_categories || '[]'), ...defaultCats])); }\n  catch (e) { return defaultCats; }\n})();\n\nconst msg = raw.message || raw;\nconst chatId = String(msg.chat?.id ?? raw.chat_id ?? '');\nconst text = String(msg.text ?? msg.caption ?? raw.text ?? '').trim();\nconst cmdText = text.replace(/^(\\/[a-zA-Z0-9_]+)@[a-zA-Z0-9_]+/, '$1');\nconst replyToMsgId = msg.reply_to_message?.message_id != null ? String(msg.reply_to_message.message_id) : (raw.reply_to_message_id != null ? String(raw.reply_to_message_id) : '');\nconst doc = msg.document || raw.document || null;\nconst testBypassAuth = Boolean(raw.testBypassAuth);\n\nconst mkReply = (replyText, extra) => ({\n  json: {\n    route: 'reply_text',\n    chat_id: chatId,\n    dry_run: dryRun,\n    should_send_telegram: Boolean(!dryRun && chatId),\n    reply_text: replyText,\n    ...(extra || {})\n  }\n});\n\nif (authChatId && chatId !== authChatId && !testBypassAuth) {\n  return [mkReply('Unauthorized Telegram account. This Expense Analyzer only accepts commands from the configured owner account.', { unauthorized: true })];\n}\nif (!authChatId && !testBypassAuth) {\n  return [mkReply('Telegram authorization is not configured yet. Please save your chat ID (' + (chatId || 'unknown') + ') in the settings table under authorized_telegram_chat_id before running commands.', { unauthorized: true, detected_chat_id: chatId })];\n}\n\nfunction getIsoWeek(dateStr) {\n  const [y, m, d] = dateStr.split('-').map(Number);\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  const dayNum = dt.getUTCDay() || 7;\n  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);\n  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));\n  const weekNo = Math.ceil((((dt - yearStart) / 86400000) + 1) / 7);\n  return dt.getUTCFullYear() + '-W' + String(weekNo).padStart(2, '0');\n}\n\nfunction matchCategory(inputStr) {\n  const clean = String(inputStr || '').trim().toLowerCase();\n  if (!clean) return null;\n  for (const c of allowedCats) {\n    if (c.toLowerCase() === clean) return c;\n  }\n  const aliases = {\n    food: 'Groceries', supermarket: 'Groceries', grocery: 'Groceries',\n    dining: 'Dining', restaurant: 'Dining', lunch: 'Dining', dinner: 'Dining', kebab: 'Dining', doner: 'Dining', 'döner': 'Dining',\n    coffee: 'Dining & Coffee', cafe: 'Dining & Coffee',\n    bus: 'Transport', train: 'Transport', taxi: 'Transport', uber: 'Transport', scooter: 'Transport', voi: 'Transport', fuel: 'Transport',\n    rent: 'Rent & Housing', housing: 'Rent & Housing',\n    internet: 'Internet / Utilities', electricity: 'Utilities', utilities: 'Utilities',\n    mobile: 'Mobile / Telecom', telecom: 'Mobile / Telecom', phone: 'Mobile / Telecom', mobilfunk: 'Mobile / Telecom',\n    sub: 'Subscriptions', subscription: 'Subscriptions', streaming: 'Subscriptions',\n    gym: 'Fitness', fitness: 'Fitness', sport: 'Fitness',\n    pharmacy: 'Health', doctor: 'Health',\n    gift: 'Gifts', tax: 'Fees & Taxes', fee: 'Fees & Taxes', fees: 'Fees & Taxes'\n  };\n  if (aliases[clean]) return aliases[clean];\n  for (const c of allowedCats) {\n    if (c.toLowerCase().startsWith(clean) || clean.startsWith(c.toLowerCase().split(' ')[0])) return c;\n  }\n  return null;\n}\n\nconst maskForDisplay = (s) => {\n  if (!s) return '';\n  return String(s)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, (m) => {\n      const c = m.replace(/\\s+/g, '');\n      return c.slice(0, 4) + ' **** **** **** ' + c.slice(-4);\n    })\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{10,20}\\d)/gi, (_, pfx, num) => pfx + '**** **** **** ' + num.replace(/\\D/g, '').slice(-4))\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return d.length >= 13 ? ('**** **** **** ' + d.slice(-4)) : m;\n    });\n};\n\nconst fmt = (n) => '€' + (Number(n) || 0).toFixed(2);\nconst txDateOf = (t) => String(t.transaction_date || t.effective_date || t.booking_date || '');\nconst txWeekOf = (t) => {\n  const d = txDateOf(t);\n  return /^\\d{4}-\\d{2}-\\d{2}$/.test(d) ? getIsoWeek(d) : (t.iso_week || '');\n};\nconst txMonthOf = (t) => {\n  const d = txDateOf(t);\n  return /^\\d{4}-\\d{2}/.test(d) ? d.slice(0, 7) : (t.month_key || '');\n};\n\nconst nowIso = new Date().toISOString();\nconst todayIso = nowIso.slice(0, 10);\nconst nowTime = nowIso.slice(11, 19);\nconst currentWeek = getIsoWeek(todayIso);\nconst currentMonth = todayIso.slice(0, 7);\n\nif ((doc && String(doc.file_name || '').toLowerCase().endsWith('.csv')) || raw.csvText) {\n  return [{\n    json: {\n      route: 'csv_upload',\n      chat_id: chatId,\n      dry_run: dryRun,\n      should_send_telegram: Boolean(!dryRun && chatId),\n      file_id: doc?.file_id || null,\n      fileName: doc?.file_name || raw.fileName || 'telegram_upload.csv',\n      csvText: raw.csvText || null,\n      ownAccountLabel: raw.ownAccountLabel || 'Deutsche Bank Girokonto'\n    }\n  }];\n}\n\nif (/^\\/(start|help)\\b/i.test(cmdText) || !cmdText) {\n  const help = [\n    'Personal Expense Analyzer — Commands',\n    '',\n    'Log manual expense:',\n    '  12.50 groceries supermarket',\n    '  8.40 dining coffee with friends',\n    '',\n    'Queries:',\n    '  /today — Today\\'s spending (by transaction date)',\n    '  /week — Current week (Mon–Sun) summary',\n    '  /month — Current month breakdown',\n    '  /recent [N] — Last N transactions (default 5)',\n    '  /budget — Weekly budget status',\n    '  /export — Generate Excel report (.xlsx)',\n    '',\n    'Configuration & Clarification:',\n    '  /setbudget 250 — Set weekly budget (EUR)',\n    '  /clarify <id> <Category> | <Purpose> [once|always]',\n    '  /recategorize <id> <Category> | <Purpose> [once|always]',\n    '  /rule <keyword> <Category> — Add category rule',\n    '  Or reply directly to any clarification prompt with: Category | Purpose',\n    '',\n    'CSV Import: Send a Deutsche Bank .csv file directly to this chat.'\n  ].join('\\n');\n  return [mkReply(help)];\n}\n\nif (/^\\/(clarify|recategorize)\\b/i.test(cmdText) && !/^\\/(clarify|recategorize)\\s+\\d+\\s+.+/i.test(cmdText)) {\n  return [mkReply('Usage: /clarify <id> <Category> | <Purpose> [once|always]\\nExample: /clarify 12 Groceries | Weekly supermarket shopping')];\n}\n\nconst clarifyCmd = cmdText.match(/^\\/(clarify|recategorize)\\s+(\\d+)\\s+(.+)$/i);\nlet targetTx = null;\nlet clarifyBody = '';\nlet isRecategorize = false;\n\nif (clarifyCmd) {\n  isRecategorize = clarifyCmd[1].toLowerCase() === 'recategorize';\n  const txId = Number(clarifyCmd[2]);\n  targetTx = txRows.find(t => Number(t.id) === txId) || null;\n  clarifyBody = clarifyCmd[3].trim();\n  if (!targetTx) return [mkReply('Transaction #' + txId + ' was not found.')];\n} else if (replyToMsgId) {\n  targetTx = txRows.find(t => String(t.clarification_msg_id || '') === replyToMsgId) || null;\n  if (!targetTx) {\n    const qMatch = queueRows.find(q => String(q.telegram_message_id || '') === replyToMsgId);\n    if (qMatch) targetTx = txRows.find(t => String(t.id) === String(qMatch.transaction_id)) || null;\n  }\n  if (targetTx) clarifyBody = text;\n}\n\nif (targetTx) {\n  if (!isRecategorize && (targetTx.review_status === 'user_confirmed' || targetTx.review_status === 'excluded_non_expense')) {\n    return [mkReply('Transaction #' + targetTx.id + ' is already confirmed as \"' + targetTx.final_category + '\". Use /recategorize ' + targetTx.id + ' <Category> | <Purpose> to change it.', { duplicate_reply_blocked: true })];\n  }\n\n  let modeFlag = 'auto';\n  if (/\\bonce\\b$/i.test(clarifyBody)) { modeFlag = 'once'; clarifyBody = clarifyBody.replace(/\\bonce\\b$/i, '').trim(); }\n  else if (/\\balways\\b$/i.test(clarifyBody)) { modeFlag = 'always'; clarifyBody = clarifyBody.replace(/\\balways\\b$/i, '').trim(); }\n\n  const parts = clarifyBody.split('|').map(s => s.trim());\n  const catInput = parts[0] || '';\n  const purposeInput = parts.slice(1).join(' | ').trim() || targetTx.purpose_note || maskForDisplay(targetTx.description) || '';\n\n  let newFlowType = 'expense';\n  let newCategory = null;\n  let newReviewStatus = 'user_confirmed';\n  let isRefund = false, isIncome = false, isOwnTransfer = false;\n\n  if (/^(transfer|own.?transfer|umbuchung)$/i.test(catInput)) {\n    newFlowType = 'own_transfer'; newCategory = 'Own Transfer'; newReviewStatus = 'excluded_non_expense'; isOwnTransfer = true;\n  } else if (/^(refund|rückerstattung|erstattung)$/i.test(catInput)) {\n    newFlowType = 'refund'; newCategory = 'Refund'; newReviewStatus = 'excluded_non_expense'; isRefund = true;\n  } else if (/^(income|salary|gehalt|lohn)$/i.test(catInput)) {\n    newFlowType = 'income'; newCategory = 'Income'; newReviewStatus = 'excluded_non_expense'; isIncome = true;\n  } else {\n    newCategory = matchCategory(catInput);\n    if (!newCategory) {\n      return [mkReply('Unknown category \"' + catInput + '\". Allowed categories: ' + allowedCats.join(', ') + ' (or transfer / refund / income).')];\n    }\n  }\n\n  let shouldLearnRule = false;\n  let shouldSaveResearch = false;\n  let ruleLearnNote = '';\n  let newRule = null;\n  let newMerchantResearch = null;\n\n  const rawCpLower = String(targetTx.counterparty_name || '').trim().toLowerCase();\n  const isSharedCardOrPsp = Boolean(targetTx.is_psp_intermediary) ||\n    /^(abrechnung\\s+karte|kartenzahlung|kartenumsatz|ec-karte|debitkarte|kreditkarte|girocard|finion\\s+capital)$/i.test(rawCpLower) ||\n    /\\b(paypal|adyen|stripe|klarna|sumup|mollie)\\b/i.test(rawCpLower + ' ' + String(targetTx.description || ''));\n\n  const merchantDisplay = String(targetTx.extracted_merchant || targetTx.counterparty_name || '').trim();\n  const cpNorm = String(targetTx.counterparty_normalized || '').trim().toLowerCase();\n  const ibanHash = String(targetTx.counterparty_iban_hash || '').trim();\n  const genericNames = /^(abrechnung\\s+karte|paypal|paypal europe|adyen|stripe|klarna|sumup|mollie|kartenzahlung|kartenumsatz|lastschrift|sepa|überweisung|ueberweisung|geldautomat|finion capital|unknown|other)$/;\n  const isCleanExtractedMerchant = cpNorm.length >= 4 && !genericNames.test(cpNorm) && !/\\b(paypal|abrechnung\\s+karte|kartenzahlung)\\b/i.test(cpNorm);\n  const hasBizToken = /\\b(gmbh|gmb\\s*h|ag|kg|ohg|ug|e\\.v\\.|se|ltd|llc|inc|co\\.?|markt|market|shop|store|cafe|restaurant|apotheke|fitness|club|online|tech|technolo|food|barbershop|döner|doner|kebab|bäckerei|baeckerei|hotel|bahn|reisen|service|services|media|energy|strom|gas|telecom|mobil|verlag|autohaus|tanken|tankstelle|bauhaus|drogerie|kiosk|automat|remitly|uber|voi)\\b/i.test(merchantDisplay);\n  const looksLikePersonP2P = /sepa[\\s_]*transfer|überweisung|ueberweisung|p2p/i.test(String(targetTx.payment_method || '') + ' ' + String(targetTx.description || '')) && /^[A-Za-zÄÖÜäöüß\\-]{2,20}\\s+[A-Za-zÄÖÜäöüß\\-]{2,20}(?:\\s+[A-Za-zÄÖÜäöüß\\-]{2,20})?$/.test(merchantDisplay) && !hasBizToken;\n\n  if (modeFlag === 'once') {\n    ruleLearnNote = 'Applied to TX #' + targetTx.id + ' only (\"once\" specified).';\n  } else if (looksLikePersonP2P && modeFlag !== 'always') {\n    ruleLearnNote = 'Saved for TX #' + targetTx.id + ' only; skipped permanent merchant rule for one-time person-to-person transfer (add \"always\" to force).';\n  } else if (isSharedCardOrPsp) {\n    if (isCleanExtractedMerchant && (!/\\b(paypal|adyen|stripe|klarna|sumup|mollie)\\b/i.test(String(targetTx.description || '')) || modeFlag === 'always')) {\n      shouldLearnRule = true;\n      newRule = {\n        rule_name: 'Learned Merchant: ' + merchantDisplay,\n        match_field: 'counterparty_normalized',\n        match_type: 'contains',\n        match_pattern: cpNorm,\n        direction_filter: targetTx.payment_direction || 'debit',\n        target_flow_type: newFlowType,\n        target_category: newCategory,\n        default_purpose: purposeInput,\n        confidence_weight: 85,\n        priority: 88,\n        source: 'user_clarification',\n        active: true,\n        hit_count: 1\n      };\n      ruleLearnNote = 'Learned merchant rule & saved confirmed merchant mapping for \"' + cpNorm + '\" (never using shared card/PSP IBAN or ABRECHNUNG KARTE).';\n    } else {\n      ruleLearnNote = 'Saved for TX #' + targetTx.id + ' only; skipped auto-rule because payment used a generic card/PSP descriptor without a safe standalone merchant.';\n    }\n  } else if (ibanHash) {\n    shouldLearnRule = true;\n    newRule = {\n      rule_name: 'Learned IBAN: ' + (merchantDisplay || targetTx.counterparty_iban || 'Recipient'),\n      match_field: 'counterparty_iban',\n      match_type: 'exact',\n      match_pattern: ibanHash,\n      direction_filter: targetTx.payment_direction || 'debit',\n      target_flow_type: newFlowType,\n      target_category: newCategory,\n      default_purpose: purposeInput,\n      confidence_weight: 90,\n      priority: 95,\n      source: 'user_clarification',\n      active: true,\n      hit_count: 1\n    };\n    ruleLearnNote = 'Learned unique IBAN rule for future automatic classification.';\n  } else if (isCleanExtractedMerchant && (modeFlag === 'always' || !/\\s/.test(cpNorm) || cpNorm.length >= 6)) {\n    shouldLearnRule = true;\n    newRule = {\n      rule_name: 'Learned Merchant: ' + (merchantDisplay || cpNorm),\n      match_field: 'counterparty_normalized',\n      match_type: 'contains',\n      match_pattern: cpNorm,\n      direction_filter: targetTx.payment_direction || 'debit',\n      target_flow_type: newFlowType,\n      target_category: newCategory,\n      default_purpose: purposeInput,\n      confidence_weight: 85,\n      priority: 88,\n      source: 'user_clarification',\n      active: true,\n      hit_count: 1\n    };\n    ruleLearnNote = looksLikePersonP2P\n      ? 'Learned personal transfer rule for \"' + cpNorm + '\" (not saved to commercial merchant research).'\n      : 'Learned merchant rule & saved confirmed merchant mapping for \"' + cpNorm + '\".';\n  } else {\n    ruleLearnNote = 'Saved for TX #' + targetTx.id + ' only; merchant description is too ambiguous to safely generalize into a rule.';\n  }\n\n  // Save reusable commercial merchant mapping to merchant_research cache (ZERO banking identifiers!)\n  if (shouldLearnRule && newFlowType === 'expense' && isCleanExtractedMerchant && !looksLikePersonP2P) {\n    shouldSaveResearch = true;\n    newMerchantResearch = {\n      merchant_name: maskForDisplay(merchantDisplay),\n      normalized_merchant_name: cpNorm,\n      merchant_aliases: cpNorm,\n      business_description: 'User-confirmed merchant (' + newCategory + '): ' + maskForDisplay(purposeInput).slice(0, 140),\n      suggested_category: newCategory,\n      supporting_evidence: JSON.stringify(['Confirmed by user via Telegram clarification on TX #' + targetTx.id]),\n      source_urls: '[]',\n      source_type: 'user_confirmed',\n      research_date: nowIso,\n      confidence_score: 95,\n      classification_explanation: 'User confirmed ' + maskForDisplay(merchantDisplay) + ' -> ' + newCategory + ' via Telegram.',\n      decision_status: 'user_confirmed',\n      user_confirmed: true,\n      provider_used: 'user_telegram_confirmation'\n    };\n  }\n\n  return [{\n    json: {\n      route: 'clarify_tx',\n      chat_id: chatId,\n      dry_run: dryRun,\n      should_send_telegram: Boolean(!dryRun && chatId),\n      tx_id: targetTx.id,\n      iso_week: txWeekOf(targetTx),\n      amount: targetTx.amount,\n      counterparty_name: merchantDisplay || targetTx.counterparty_name,\n      new_flow_type: newFlowType,\n      new_category: newCategory,\n      new_purpose: purposeInput,\n      new_review_status: newReviewStatus,\n      is_refund: isRefund,\n      is_income: isIncome,\n      is_own_transfer: isOwnTransfer,\n      user_reply_raw: text,\n      should_learn_rule: shouldLearnRule,\n      should_save_research: shouldSaveResearch,\n      rule_learn_note: ruleLearnNote,\n      new_rule: newRule,\n      new_merchant_research: newMerchantResearch,\n      should_recalc_budget: newFlowType === 'expense'\n    }\n  }];\n}\n\nconst setBudMatch = cmdText.match(/^\\/setbudget(?:\\s+(.*))?$/i);\nif (setBudMatch) {\n  const rawArg = String(setBudMatch[1] || '').replace(/[€\\s]|EUR/gi, '').trim();\n  if (!rawArg || !/^\\d+(?:[.,]\\d{1,2})?$/.test(rawArg)) {\n    return [mkReply('Usage: /setbudget 250 (sets your weekly spending budget in EUR).')];\n  }\n  const val = Number(rawArg.replace(',', '.'));\n  if (isNaN(val) || val <= 0) return [mkReply('Invalid budget amount. Example: /setbudget 250')];\n  const rounded = Math.round(val * 100) / 100;\n  return [{\n    json: {\n      route: 'set_budget',\n      chat_id: chatId,\n      dry_run: dryRun,\n      should_send_telegram: Boolean(!dryRun && chatId),\n      new_budget: String(rounded),\n      reply_text: 'Weekly budget updated to ' + fmt(rounded) + ' (Mon–Sun, Europe/Berlin). Use /budget to view current status.'\n    }\n  }];\n}\n\nif (/^\\/rule\\b/i.test(cmdText) && !/^\\/rule\\s+\\S+\\s+.+$/i.test(cmdText)) {\n  return [mkReply('Usage: /rule <keyword> <Category>\\nExample: /rule aldi Groceries')];\n}\n\nconst ruleMatch = cmdText.match(/^\\/rule\\s+(\\S+)\\s+(.+)$/i);\nif (ruleMatch) {\n  const kw = ruleMatch[1].trim().toLowerCase();\n  const cat = matchCategory(ruleMatch[2].trim());\n  const blocked = ['paypal', 'stripe', 'adyen', 'klarna', 'sumup', 'mollie', 'abrechnung', 'karte', 'kartenzahlung'];\n  if (kw.length < 3) return [mkReply('Keyword must be at least 3 characters to prevent overly broad matches.')];\n  if (blocked.includes(kw)) return [mkReply('Cannot create a broad rule on generic/intermediary term \"' + kw + '\". Use the actual merchant name instead.')];\n  if (!cat) return [mkReply('Unknown category \"' + ruleMatch[2].trim() + '\". Allowed: ' + allowedCats.join(', '))];\n  return [{\n    json: {\n      route: 'add_rule',\n      chat_id: chatId,\n      dry_run: dryRun,\n      should_send_telegram: Boolean(!dryRun && chatId),\n      new_rule: {\n        rule_name: 'Manual Rule: ' + kw + ' -> ' + cat,\n        match_field: 'counterparty_normalized',\n        match_type: 'contains',\n        match_pattern: kw,\n        direction_filter: 'debit',\n        target_flow_type: 'expense',\n        target_category: cat,\n        default_purpose: 'Matched manual rule: ' + kw,\n        confidence_weight: 85,\n        priority: 85,\n        source: 'manual_command',\n        active: true,\n        hit_count: 0\n      },\n      reply_text: 'Rule added: \"' + kw + '\" -> ' + cat + ' (weight 85).'\n    }\n  }];\n}\n\nif (/^\\/budget\\b/i.test(cmdText)) {\n  return [{\n    json: {\n      route: 'budget_query',\n      chat_id: chatId,\n      dry_run: dryRun,\n      should_send_telegram: Boolean(!dryRun && chatId),\n      iso_week: currentWeek,\n      send_notification: false\n    }\n  }];\n}\n\nif (/^\\/export\\b/i.test(cmdText)) {\n  return [{\n    json: {\n      route: 'export_excel',\n      chat_id: chatId,\n      dry_run: dryRun,\n      should_send_telegram: Boolean(!dryRun && chatId)\n    }\n  }];\n}\n\nif (/^\\/today\\b/i.test(cmdText)) {\n  const rows = txRows.filter(t => txDateOf(t) === todayIso);\n  const exp = rows.filter(t => t.flow_type === 'expense' && (t.review_status === 'auto_categorized' || t.review_status === 'user_confirmed'));\n  const pend = rows.filter(t => t.review_status === 'pending_clarification');\n  const sum = exp.reduce((a, t) => a + Number(t.amount_base ?? t.amount ?? 0), 0);\n  const lines = ['Today (' + todayIso + ')', 'Confirmed expenses: ' + fmt(sum) + ' (' + exp.length + ' tx)'];\n  for (const t of exp.slice(0, 10)) lines.push('• ' + fmt(t.amount) + ' — ' + t.final_category + ' (' + maskForDisplay(t.extracted_merchant || t.counterparty_name || t.purpose_note || 'N/A') + ')');\n  if (pend.length) lines.push('Pending clarification: ' + pend.length + ' item(s)');\n  return [mkReply(lines.join('\\n'))];\n}\n\nif (/^\\/week\\b/i.test(cmdText)) {\n  const rows = txRows.filter(t => txWeekOf(t) === currentWeek);\n  const exp = rows.filter(t => t.flow_type === 'expense' && (t.review_status === 'auto_categorized' || t.review_status === 'user_confirmed'));\n  const byCat = {};\n  let sum = 0;\n  for (const t of exp) {\n    const a = Number(t.amount_base ?? t.amount ?? 0);\n    sum += a;\n    byCat[t.final_category] = (byCat[t.final_category] || 0) + a;\n  }\n  const pend = rows.filter(t => t.review_status === 'pending_clarification');\n  const lines = ['Week ' + currentWeek + ' Summary (by transaction date)', 'Confirmed expenses: ' + fmt(sum)];\n  for (const [c, v] of Object.entries(byCat).sort((a, b) => b[1] - a[1])) lines.push('• ' + c + ': ' + fmt(v));\n  if (pend.length) lines.push('Pending clarification: ' + pend.length + ' item(s)');\n  return [mkReply(lines.join('\\n'))];\n}\n\nif (/^\\/month\\b/i.test(cmdText)) {\n  const rows = txRows.filter(t => txMonthOf(t) === currentMonth);\n  const exp = rows.filter(t => t.flow_type === 'expense' && (t.review_status === 'auto_categorized' || t.review_status === 'user_confirmed'));\n  const inc = rows.filter(t => t.flow_type === 'income').reduce((a, t) => a + Number(t.amount_base ?? t.amount ?? 0), 0);\n  const ref = rows.filter(t => t.flow_type === 'refund').reduce((a, t) => a + Number(t.amount_base ?? t.amount ?? 0), 0);\n  const byCat = {};\n  let sum = 0;\n  for (const t of exp) {\n    const a = Number(t.amount_base ?? t.amount ?? 0);\n    sum += a;\n    byCat[t.final_category] = (byCat[t.final_category] || 0) + a;\n  }\n  const lines = ['Month ' + currentMonth + ' Summary (by transaction date)', 'Confirmed expenses: ' + fmt(sum), 'Income: ' + fmt(inc), 'Refunds: ' + fmt(ref), ''];\n  for (const [c, v] of Object.entries(byCat).sort((a, b) => b[1] - a[1])) lines.push('• ' + c + ': ' + fmt(v));\n  return [mkReply(lines.join('\\n'))];\n}\n\nconst recMatch = cmdText.match(/^\\/recent(?:\\s+(\\d+))?$/i);\nif (recMatch) {\n  const n = Math.min(20, Math.max(1, Number(recMatch[1] || 5)));\n  const sorted = txRows.slice().sort((a, b) => txDateOf(b).localeCompare(txDateOf(a)) || (Number(b.id) - Number(a.id))).slice(0, n);\n  const lines = ['Recent ' + sorted.length + ' Transaction(s):'];\n  for (const t of sorted) {\n    lines.push('#' + t.id + ' | ' + txDateOf(t) + ' | ' + fmt(t.amount) + ' | ' + t.final_category + ' | ' + maskForDisplay(t.extracted_merchant || t.counterparty_name || 'N/A') + ' [' + t.review_status + ']');\n  }\n  if (!sorted.length) lines.push('No transactions recorded yet.');\n  return [mkReply(lines.join('\\n'))];\n}\n\nconst manMatch = text.match(/^(\\d+(?:[.,]\\d{1,2})?)\\s+(.+)$/);\nif (manMatch) {\n  const amt = Number(manMatch[1].replace(',', '.'));\n  const restTokens = manMatch[2].trim().split(/\\s+/);\n  let cat = null;\n  let note = manMatch[2].trim();\n  if (restTokens.length >= 3 && matchCategory(restTokens.slice(0, 3).join(' '))) {\n    cat = matchCategory(restTokens.slice(0, 3).join(' '));\n    note = restTokens.slice(3).join(' ') || cat;\n  } else if (restTokens.length >= 1 && matchCategory(restTokens[0])) {\n    cat = matchCategory(restTokens[0]);\n    note = restTokens.slice(1).join(' ') || cat;\n  }\n\n  return [{\n    json: {\n      route: 'manual_expense',\n      chat_id: chatId,\n      dry_run: dryRun,\n      should_send_telegram: Boolean(!dryRun && chatId),\n      source_channel: 'telegram_manual',\n      source_provider: 'telegram_hub',\n      source_record_id: 'tg_manual:' + (msg.message_id || Date.now()),\n      source_message_id: msg.message_id ? String(msg.message_id) : null,\n      payment_direction: 'debit',\n      amount: amt,\n      currency: baseCurrency,\n      amount_base: amt,\n      transaction_date: todayIso,\n      transaction_time: nowTime,\n      transaction_datetime: nowIso,\n      booking_date: todayIso,\n      value_date: todayIso,\n      counterparty_name: note,\n      description: text,\n      payment_method: 'manual',\n      own_account_label: raw.ownAccountLabel || 'Manual Entry',\n      userConfirmedManual: Boolean(cat),\n      manualCategory: cat,\n      purpose_note: note\n    }\n  }];\n}\n\nreturn [mkReply('Unrecognized input. Send /help for commands, or log an expense like: 12.50 groceries supermarket')];"
+      }
+    },
+    {
+      "id": "9b51585b-7085-43d2-ac10-04c39fd6ebc0",
+      "name": "Dispatch Telegram Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        752,
+        576
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "csv_upload",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "csv_upload"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "clarify_tx",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "clarify_tx"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "manual_expense",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "manual_expense"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "set_budget",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "set_budget"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "add_rule",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "add_rule"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "budget_query",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "budget_query"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "export_excel",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "export_excel"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "reply_text"
+        }
+      }
+    },
+    {
+      "id": "09b1df66-fe77-44f5-87cc-880d760f06d5",
+      "name": "Download from Telegram?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1024,
+        208
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.file_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "21daf765-e6ef-494c-b5d5-41f9a0aac1af",
+      "name": "Download CSV File",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1248,
+        128
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "get",
+        "fileId": "={{ $json.file_id }}",
+        "download": true
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "id": "9e1bea8a-6649-4a0c-9cbc-c9d55f492e54",
+      "name": "Import via WF-02 CSV Importer",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1472,
+        208
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "JcwQtcc52AFsgnBY",
+          "cachedResultName": "WF-02 — Deutsche Bank CSV Importer"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "3439d496-df3d-4fee-afc2-8c312ebf747f",
+      "name": "Update Clarified Transaction",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1024,
+        400
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID",
+          "cachedResultName": "transactions"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.tx_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "flow_type": "={{ $json.new_flow_type }}",
+            "final_category": "={{ $json.new_category }}",
+            "purpose_note": "={{ $json.new_purpose }}",
+            "confidence_score": 100,
+            "confidence_level": "high",
+            "review_status": "={{ $json.new_review_status }}",
+            "is_refund": "={{ $json.is_refund }}",
+            "is_income": "={{ $json.is_income }}",
+            "is_own_transfer": "={{ $json.is_own_transfer }}",
+            "user_resolved_at": "={{ $now.toISO() }}"
+          },
+          "schema": [
+            {
+              "id": "flow_type",
+              "displayName": "flow_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "final_category",
+              "displayName": "final_category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "purpose_note",
+              "displayName": "purpose_note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confidence_score",
+              "displayName": "confidence_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confidence_level",
+              "displayName": "confidence_level",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "review_status",
+              "displayName": "review_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "is_refund",
+              "displayName": "is_refund",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "is_income",
+              "displayName": "is_income",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "is_own_transfer",
+              "displayName": "is_own_transfer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "user_resolved_at",
+              "displayName": "user_resolved_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6f9ddc7e-b3e6-41d1-ba34-25ed62652efd",
+      "name": "Resolve Clarification Queue",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1248,
+        400
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CLARIFICATION_QUEUE_TABLE_ID",
+          "cachedResultName": "clarification_queue"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "transaction_id",
+              "condition": "eq",
+              "keyValue": "={{ String($('Parse and Route Telegram Input').item.json.tx_id) }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "user_reply": "={{ $('Parse and Route Telegram Input').item.json.user_reply_raw }}",
+            "resolution_status": "resolved",
+            "resolved_at": "={{ $now.toISO() }}"
+          },
+          "schema": [
+            {
+              "id": "user_reply",
+              "displayName": "user_reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolution_status",
+              "displayName": "resolution_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolved_at",
+              "displayName": "resolved_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "703b5d2d-0f15-4021-8b3d-18078ec299be",
+      "name": "Safe to Learn Rule?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1472,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Parse and Route Telegram Input').item.json.should_learn_rule }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "d668121a-4dab-43ff-8603-42fa8dbea45e",
+      "name": "Insert Learned Rule",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1696,
+        320
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CATEGORY_RULES_TABLE_ID",
+          "cachedResultName": "category_rules"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "rule_name": "={{ $('Parse and Route Telegram Input').item.json.new_rule.rule_name }}",
+            "match_field": "={{ $('Parse and Route Telegram Input').item.json.new_rule.match_field }}",
+            "match_type": "={{ $('Parse and Route Telegram Input').item.json.new_rule.match_type }}",
+            "match_pattern": "={{ $('Parse and Route Telegram Input').item.json.new_rule.match_pattern }}",
+            "direction_filter": "={{ $('Parse and Route Telegram Input').item.json.new_rule.direction_filter }}",
+            "min_amount": null,
+            "max_amount": null,
+            "target_flow_type": "={{ $('Parse and Route Telegram Input').item.json.new_rule.target_flow_type }}",
+            "target_category": "={{ $('Parse and Route Telegram Input').item.json.new_rule.target_category }}",
+            "default_purpose": "={{ $('Parse and Route Telegram Input').item.json.new_rule.default_purpose }}",
+            "confidence_weight": "={{ $('Parse and Route Telegram Input').item.json.new_rule.confidence_weight }}",
+            "priority": "={{ $('Parse and Route Telegram Input').item.json.new_rule.priority }}",
+            "source": "user_clarification",
+            "active": true,
+            "hit_count": 1
+          },
+          "schema": [
+            {
+              "id": "rule_name",
+              "displayName": "rule_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "match_field",
+              "displayName": "match_field",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "match_type",
+              "displayName": "match_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "match_pattern",
+              "displayName": "match_pattern",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "direction_filter",
+              "displayName": "direction_filter",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "min_amount",
+              "displayName": "min_amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "max_amount",
+              "displayName": "max_amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "target_flow_type",
+              "displayName": "target_flow_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "target_category",
+              "displayName": "target_category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "default_purpose",
+              "displayName": "default_purpose",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confidence_weight",
+              "displayName": "confidence_weight",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "priority",
+              "displayName": "priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "active",
+              "displayName": "active",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "hit_count",
+              "displayName": "hit_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5d83d9be-b52d-4ba4-8855-fb4d1abaaf51",
+      "name": "Prepare Post-Clarify Budget Check",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1920,
+        400
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "pc1",
+              "name": "iso_week",
+              "value": "={{ $('Parse and Route Telegram Input').item.json.iso_week }}",
+              "type": "string"
+            },
+            {
+              "id": "pc2",
+              "name": "chat_id",
+              "value": "={{ $('Parse and Route Telegram Input').item.json.chat_id }}",
+              "type": "string"
+            },
+            {
+              "id": "pc3",
+              "name": "dry_run",
+              "value": "={{ $('Parse and Route Telegram Input').item.json.dry_run }}",
+              "type": "boolean"
+            },
+            {
+              "id": "pc4",
+              "name": "send_notification",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "pc5",
+              "name": "trigger_tx",
+              "value": "={{ { id: $('Parse and Route Telegram Input').item.json.tx_id, amount: $('Parse and Route Telegram Input').item.json.amount, final_category: $('Parse and Route Telegram Input').item.json.new_category, counterparty_name: $('Parse and Route Telegram Input').item.json.counterparty_name } }}",
+              "type": "object"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "b88672f5-dbbf-4841-b9e7-2899aeb45792",
+      "name": "Log Manual Expense via WF-04",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1136,
+        384
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "6ZyN9tdu1uq4f8cU",
+          "cachedResultName": "WF-04 — Transaction Investigation Engine"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "28752ab8-13b3-4fcc-8f78-9d9da3fb91b1",
+      "name": "Prepare Final Telegram Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1552,
+        896
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Parse and Route Telegram Input').first()?.json || {};\nconst cur = $input.first()?.json || {};\nconst fmt = (n) => (n == null ? 'N/A' : '€' + Number(n).toFixed(2));\n\nconst maskSensitive = (str) => {\n  if (!str) return '';\n  return String(str)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, (m) => {\n      const c = m.replace(/\\s+/g, '');\n      return c.slice(0, 4) + ' **** **** **** ' + c.slice(-4);\n    })\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{10,20}\\d)/gi, (_, pfx, num) => pfx + '**** **** **** ' + num.replace(/\\D/g, '').slice(-4))\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return d.length >= 13 ? ('**** **** **** ' + d.slice(-4)) : m;\n    })\n    .replace(/(Vertr-?Kontonr\\.?\\s*|Kontonr\\.?\\s*|Beitragsnr\\.?\\s*|Kunden-?Nr\\.?\\s*)([A-Z0-9-]{6,24})/gi, (_, pfx, num) => pfx + '****' + num.slice(-4));\n};\n\nconst escapeHtml = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nfunction splitMessage(fullText, maxLen) {\n  if (fullText.length <= maxLen) return [fullText];\n  const chunks = [];\n  const lines = fullText.split('\\n');\n  let buf = '';\n  for (const line of lines) {\n    if (line.length > maxLen) {\n      if (buf) { chunks.push(buf); buf = ''; }\n      for (let i = 0; i < line.length; i += maxLen) {\n        chunks.push(line.slice(i, i + maxLen));\n      }\n      continue;\n    }\n    const candidate = buf ? (buf + '\\n' + line) : line;\n    if (candidate.length > maxLen) {\n      chunks.push(buf);\n      buf = line;\n    } else {\n      buf = candidate;\n    }\n  }\n  if (buf) chunks.push(buf);\n  if (chunks.length > 1) {\n    return chunks.map((c, idx) => '[' + (idx + 1) + '/' + chunks.length + ']\\n' + c);\n  }\n  return chunks;\n}\n\nlet text = cur.reply_text || cur.message_text || req.reply_text || 'Action completed.';\n\nif (req.route === 'budget_query' && cur.iso_week) {\n  const lines = [\n    'Weekly Budget Status (' + cur.iso_week + ', Mon–Sun)',\n    '',\n    'Weekly budget: ' + (cur.budget_configured ? fmt(cur.weekly_budget_limit) : 'Not configured yet (set with /setbudget 250)'),\n    'Confirmed spending: ' + fmt(cur.confirmed_weekly_expenses),\n    'Pending spending: ' + fmt(cur.pending_potential_expenses) + ' (' + (cur.pending_count || 0) + ' item(s))'\n  ];\n  if (cur.budget_configured) {\n    lines.push('Remaining (confirmed): ' + fmt(cur.remaining_confirmed) + ' (' + Number(cur.pct_used || 0).toFixed(1) + '% used)');\n    lines.push('Remaining (after pending): ' + fmt(cur.remaining_after_pending));\n    if (cur.alert_level === 'critical') lines.push('Status: Budget exceeded by ' + fmt(Math.abs(cur.remaining_confirmed)));\n    else if (cur.alert_level === 'warning') lines.push('Status: Approaching budget (' + Number(cur.pct_used || 0).toFixed(1) + '% used)');\n    else lines.push('Status: On track');\n  } else {\n    lines.push('Remaining: N/A (set your weekly budget with /setbudget 250)');\n  }\n  if (Number(cur.weekly_refunds || 0) > 0) lines.push('Refunds (separate): ' + fmt(cur.weekly_refunds));\n  if (Number(cur.weekly_income || 0) > 0) lines.push('Income (excluded): ' + fmt(cur.weekly_income));\n  if (Number(cur.weekly_transfers || 0) > 0) lines.push('Own transfers (excluded): ' + fmt(cur.weekly_transfers));\n  text = lines.join('\\n');\n} else if (req.route === 'manual_expense' && !cur.reply_text && !cur.message_text) {\n  text = 'Expense saved (pending clarification). Please reply to the clarification prompt with: Category | Purpose';\n}\n\nconst maskedText = maskSensitive(text);\nconst parts = splitMessage(maskedText, 3800);\n\nreturn parts.map((part, idx) => ({\n  json: {\n    route: req.route,\n    chat_id: req.chat_id,\n    dry_run: req.dry_run,\n    should_send_telegram: Boolean(req.should_send_telegram),\n    part_index: idx + 1,\n    part_total: parts.length,\n    reply_text: part,\n    reply_html: escapeHtml(part),\n    details: idx === 0 ? cur : undefined\n  }\n}));"
+      }
+    },
+    {
+      "id": "90a77eb6-9057-4b1a-8269-8af8a7430940",
+      "name": "Update Weekly Budget Setting",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1024,
+        704
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "setting_key",
+              "condition": "eq",
+              "keyValue": "weekly_budget_limit"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "setting_value": "={{ $json.new_budget }}"
+          },
+          "schema": [
+            {
+              "id": "setting_value",
+              "displayName": "setting_value",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "37ca316e-4fd1-4265-b55e-f704a2c94253",
+      "name": "Reset Alert Level",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1248,
+        704
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "setting_key",
+              "condition": "eq",
+              "keyValue": "budget_last_alert_level"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "setting_value": "none"
+          },
+          "schema": [
+            {
+              "id": "setting_value",
+              "displayName": "setting_value",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d7fb191d-cdf8-437b-a148-ace5223c41ea",
+      "name": "Insert Manual Category Rule",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1136,
+        768
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CATEGORY_RULES_TABLE_ID",
+          "cachedResultName": "category_rules"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "rule_name": "={{ $json.new_rule.rule_name }}",
+            "match_field": "={{ $json.new_rule.match_field }}",
+            "match_type": "={{ $json.new_rule.match_type }}",
+            "match_pattern": "={{ $json.new_rule.match_pattern }}",
+            "direction_filter": "={{ $json.new_rule.direction_filter }}",
+            "min_amount": null,
+            "max_amount": null,
+            "target_flow_type": "={{ $json.new_rule.target_flow_type }}",
+            "target_category": "={{ $json.new_rule.target_category }}",
+            "default_purpose": "={{ $json.new_rule.default_purpose }}",
+            "confidence_weight": "={{ $json.new_rule.confidence_weight }}",
+            "priority": "={{ $json.new_rule.priority }}",
+            "source": "manual_command",
+            "active": true,
+            "hit_count": 0
+          },
+          "schema": [
+            {
+              "id": "rule_name",
+              "displayName": "rule_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "match_field",
+              "displayName": "match_field",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "match_type",
+              "displayName": "match_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "match_pattern",
+              "displayName": "match_pattern",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "direction_filter",
+              "displayName": "direction_filter",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "min_amount",
+              "displayName": "min_amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "max_amount",
+              "displayName": "max_amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "target_flow_type",
+              "displayName": "target_flow_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "target_category",
+              "displayName": "target_category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "default_purpose",
+              "displayName": "default_purpose",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confidence_weight",
+              "displayName": "confidence_weight",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "priority",
+              "displayName": "priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "active",
+              "displayName": "active",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "hit_count",
+              "displayName": "hit_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "738d2bf4-a063-4371-9b10-82777a15a25d",
+      "name": "Query WF-05B Budget Monitor",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1136,
+        960
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "xTPK0SNha3LhcIji",
+          "cachedResultName": "WF-05B — Weekly Budget Monitor"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "62117c79-b3ee-4c62-ac5e-0005a435b79e",
+      "name": "Run WF-05 Excel Reporting",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1136,
+        1152
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "k9tgnr0IJFfBMn9t",
+          "cachedResultName": "WF-05 — Excel Reporting"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "ab3102f9-54c1-4e35-9aaf-994ded7c3bbe",
+      "name": "Recalculate Weekly Budget",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        2144,
+        400
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "xTPK0SNha3LhcIji",
+          "cachedResultName": "WF-05B — Weekly Budget Monitor"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "b8879e51-4d81-47b7-92a8-345f9b59c2ab",
+      "name": "Format Clarification Confirmation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2368,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Parse and Route Telegram Input').first().json;\nconst bud = $input.first()?.json || {};\nconst reply = [\n  'Confirmed TX #' + req.tx_id + ' -> ' + req.new_category + (req.new_purpose ? (' (' + req.new_purpose + ')') : ''),\n  req.rule_learn_note,\n  '',\n  bud.message_text || ''\n].filter(Boolean).join('\\n');\nreturn [{ json: { chat_id: req.chat_id, dry_run: req.dry_run, should_send_telegram: req.should_send_telegram, reply_text: reply, tx_id: req.tx_id, learned_rule: req.should_learn_rule, budget: bud } }];"
+      }
+    },
+    {
+      "id": "6b380023-128a-4370-873c-af75dda9e12b",
+      "name": "Live Telegram Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1776,
+        896
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.should_send_telegram }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "011de568-cfad-4147-900c-a53437291393",
+      "name": "Send Telegram Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2000,
+        800
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.reply_html || $json.reply_text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "0e4b7223-0036-4fd1-ae58-95e17e4764e7",
+      "name": "Dry-Run Telegram Response",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2000,
+        992
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "drt1",
+              "name": "telegram_sent",
+              "value": false,
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "96363c85-1f34-4aeb-9f97-bdda1f3006bb",
+      "name": "Receive Synthetic Telegram Event",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        768
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "1c4693d8-5bef-438c-8d82-315d5fc9635b",
+      "name": "Reload Transactions After CSV Import",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1696,
+        208
+      ],
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "cachedResultName": "transactions",
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID"
+        },
+        "operation": "get",
+        "resource": "row",
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "67d2ef8e-2d87-4f35-8fdb-f5bbf06c51ef",
+      "name": "Format CSV Import Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        208
+      ],
+      "parameters": {
+        "jsCode": "\nconst req = $('Parse and Route Telegram Input').first()?.json || {};\nconst settingsRows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\nconst settings = {};\nfor (const r of settingsRows) settings[r.setting_key] = r.setting_value;\n\nconst beforeIds = new Set(\n  $('Load Transactions').all().map(i => i.json).filter(r => r && r.id != null).map(r => Number(r.id))\n);\nconst afterTx = $('Reload Transactions After CSV Import').all().map(i => i.json).filter(r => r && r.id != null);\nconst newTx = afterTx.filter(t => !beforeIds.has(Number(t.id)));\n\nconst autoExp = newTx.filter(t => t.flow_type === 'expense' && (t.review_status === 'auto_categorized' || t.review_status === 'user_confirmed'));\nconst pendingTx = newTx.filter(t => t.review_status === 'pending_clarification');\nconst incomeTx = newTx.filter(t => t.flow_type === 'income' || t.is_income);\nconst refundTx = newTx.filter(t => t.flow_type === 'refund' || t.is_refund);\nconst transferTx = newTx.filter(t => t.flow_type === 'own_transfer' || t.is_own_transfer);\n\nconst fmt = (n) => '€' + (Number(n) || 0).toFixed(2);\nconst todayIso = new Date().toISOString().slice(0, 10);\nfunction getIsoWeek(dateStr) {\n  const [y, m, d] = dateStr.split('-').map(Number);\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  const dayNum = dt.getUTCDay() || 7;\n  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);\n  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));\n  const weekNo = Math.ceil((((dt - yearStart) / 86400000) + 1) / 7);\n  return dt.getUTCFullYear() + '-W' + String(weekNo).padStart(2, '0');\n}\nconst currentWeek = getIsoWeek(todayIso);\nconst txWeekOf = (t) => {\n  const d = String(t.transaction_date || t.effective_date || t.booking_date || '');\n  return /^\\d{4}-\\d{2}-\\d{2}$/.test(d) ? getIsoWeek(d) : (t.iso_week || '');\n};\n\nconst wkExp = afterTx\n  .filter(t => txWeekOf(t) === currentWeek && t.flow_type === 'expense' && (t.review_status === 'auto_categorized' || t.review_status === 'user_confirmed'))\n  .reduce((acc, t) => acc + Math.abs(Number(t.amount_base ?? t.amount ?? 0)), 0);\nconst budgetRaw = String(settings.weekly_budget_limit || '').trim();\nconst weeklyBudget = budgetRaw !== '' && !isNaN(Number(budgetRaw)) && Number(budgetRaw) > 0 ? Number(budgetRaw) : null;\n\nconst safeFileName = String(req.fileName || 'upload.csv').replace(/\\b\\d{7,18}\\b/g, (m) => '****' + m.slice(-4));\n\nconst lines = [\n  'Deutsche Bank CSV Import Complete',\n  'File: ' + safeFileName,\n  '',\n  'New transactions added: ' + newTx.length,\n  '• Auto-categorized expenses: ' + autoExp.length,\n  '• Awaiting clarification: ' + pendingTx.length,\n  '• Excluded (income / refunds / own transfers): ' + (incomeTx.length + refundTx.length + transferTx.length) +\n    ' (' + incomeTx.length + ' inc, ' + refundTx.length + ' ref, ' + transferTx.length + ' xfer)',\n  'Total transactions in ledger: ' + afterTx.length\n];\n\nif (newTx.length === 0) {\n  lines.push('');\n  lines.push('No new rows were added (existing transactions were skipped as duplicates or enriched in place).');\n}\n\nif (pendingTx.length > 0) {\n  const ids = pendingTx.slice(0, 10).map(t => '#' + t.id).join(', ');\n  lines.push('');\n  lines.push('Pending IDs: ' + ids + (pendingTx.length > 10 ? (' (+' + (pendingTx.length - 10) + ' more)') : ''));\n  lines.push('Reply directly to any clarification prompt or use: /clarify <id> Category | Purpose');\n}\n\nlines.push('');\nlines.push('Current week (' + currentWeek + ') confirmed spend: ' + fmt(wkExp));\nif (weeklyBudget != null) {\n  lines.push('Weekly budget: ' + fmt(weeklyBudget) + ' | Remaining: ' + fmt(weeklyBudget - wkExp));\n} else {\n  lines.push('Weekly budget not set yet. Use /setbudget 250');\n}\nlines.push('Use /budget for full week status or /export for your 7-sheet Excel workbook.');\n\nreturn [{\n  json: {\n    route: 'csv_upload',\n    chat_id: req.chat_id,\n    dry_run: req.dry_run,\n    should_send_telegram: Boolean(req.should_send_telegram),\n    imported_new_count: newTx.length,\n    pending_count: pendingTx.length,\n    total_ledger_count: afterTx.length,\n    reply_text: lines.join('\\n')\n  }\n}];\n",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "5eb6e4c8-e302-4b50-a2a4-c2c801bc195d",
+      "name": "Save Confirmed Merchant Research?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1808,
+        272
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $('Parse and Route Telegram Input').item.json.should_save_research }}",
+              "operator": {
+                "operation": "true",
+                "type": "boolean"
+              },
+              "rightValue": true
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          }
+        }
+      }
+    },
+    {
+      "id": "b32e4451-71a2-48d6-bee6-a83c4f01e21e",
+      "name": "Insert Confirmed Merchant Research",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1920,
+        176
+      ],
+      "parameters": {
+        "columns": {
+          "mappingMode": "defineBelow",
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "merchant_name",
+              "id": "merchant_name",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "normalized_merchant_name",
+              "id": "normalized_merchant_name",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "merchant_aliases",
+              "id": "merchant_aliases",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "business_description",
+              "id": "business_description",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "suggested_category",
+              "id": "suggested_category",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "supporting_evidence",
+              "id": "supporting_evidence",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "source_urls",
+              "id": "source_urls",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "source_type",
+              "id": "source_type",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "research_date",
+              "id": "research_date",
+              "required": false,
+              "type": "dateTime"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "confidence_score",
+              "id": "confidence_score",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "classification_explanation",
+              "id": "classification_explanation",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "decision_status",
+              "id": "decision_status",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "user_confirmed",
+              "id": "user_confirmed",
+              "required": false,
+              "type": "boolean"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "provider_used",
+              "id": "provider_used",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "business_description": "={{ $('Parse and Route Telegram Input').item.json.new_merchant_research.business_description }}",
+            "classification_explanation": "={{ $('Parse and Route Telegram Input').item.json.new_merchant_research.classification_explanation }}",
+            "confidence_score": 95,
+            "decision_status": "user_confirmed",
+            "merchant_aliases": "={{ $('Parse and Route Telegram Input').item.json.new_merchant_research.merchant_aliases }}",
+            "merchant_name": "={{ $('Parse and Route Telegram Input').item.json.new_merchant_research.merchant_name }}",
+            "normalized_merchant_name": "={{ $('Parse and Route Telegram Input').item.json.new_merchant_research.normalized_merchant_name }}",
+            "provider_used": "user_telegram_confirmation",
+            "research_date": "={{ $now.toISO() }}",
+            "source_type": "user_confirmed",
+            "source_urls": "[]",
+            "suggested_category": "={{ $('Parse and Route Telegram Input').item.json.new_merchant_research.suggested_category }}",
+            "supporting_evidence": "={{ $('Parse and Route Telegram Input').item.json.new_merchant_research.supporting_evidence }}",
+            "user_confirmed": true
+          }
+        },
+        "dataTableId": {
+          "__rl": true,
+          "cachedResultName": "merchant_research",
+          "mode": "id",
+          "value": "YOUR_MERCHANT_RESEARCH_TABLE_ID"
+        },
+        "operation": "insert",
+        "resource": "row"
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "node": "Load Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Transactions": {
+      "main": [
+        [
+          {
+            "node": "Load Category Rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Category Rules": {
+      "main": [
+        [
+          {
+            "node": "Load Clarification Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Clarification Queue": {
+      "main": [
+        [
+          {
+            "node": "Parse and Route Telegram Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse and Route Telegram Input": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Telegram Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Telegram Action": {
+      "main": [
+        [
+          {
+            "node": "Download from Telegram?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Clarified Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Manual Expense via WF-04",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Weekly Budget Setting",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insert Manual Category Rule",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Query WF-05B Budget Monitor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run WF-05 Excel Reporting",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Final Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download from Telegram?": {
+      "main": [
+        [
+          {
+            "node": "Download CSV File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Import via WF-02 CSV Importer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download CSV File": {
+      "main": [
+        [
+          {
+            "node": "Import via WF-02 CSV Importer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Clarified Transaction": {
+      "main": [
+        [
+          {
+            "node": "Resolve Clarification Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Clarification Queue": {
+      "main": [
+        [
+          {
+            "node": "Safe to Learn Rule?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Safe to Learn Rule?": {
+      "main": [
+        [
+          {
+            "node": "Insert Learned Rule",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Post-Clarify Budget Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Post-Clarify Budget Check": {
+      "main": [
+        [
+          {
+            "node": "Recalculate Weekly Budget",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Manual Expense via WF-04": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Final Telegram Reply": {
+      "main": [
+        [
+          {
+            "node": "Live Telegram Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Weekly Budget Setting": {
+      "main": [
+        [
+          {
+            "node": "Reset Alert Level",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reset Alert Level": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Manual Category Rule": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query WF-05B Budget Monitor": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recalculate Weekly Budget": {
+      "main": [
+        [
+          {
+            "node": "Format Clarification Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Clarification Confirmation": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Live Telegram Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dry-Run Telegram Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive Synthetic Telegram Event": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Import via WF-02 CSV Importer": {
+      "main": [
+        [
+          {
+            "node": "Reload Transactions After CSV Import",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reload Transactions After CSV Import": {
+      "main": [
+        [
+          {
+            "node": "Format CSV Import Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format CSV Import Summary": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Learned Rule": {
+      "main": [
+        [
+          {
+            "node": "Save Confirmed Merchant Research?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Confirmed Merchant Research?": {
+      "main": [
+        [
+          {
+            "node": "Insert Confirmed Merchant Research",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Post-Clarify Budget Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Confirmed Merchant Research": {
+      "main": [
+        [
+          {
+            "node": "Prepare Post-Clarify Budget Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Berlin",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "bxArCa18NQexY3SX"
+  },
+  "pinData": {}
+}

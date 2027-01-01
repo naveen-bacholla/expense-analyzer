@@ -1,0 +1,584 @@
+{
+  "id": "bxArCa18NQexY3SX",
+  "name": "WF-06 — Error Handling and Recovery",
+  "active": false,
+  "nodes": [
+    {
+      "id": "d418c3b1-8a58-48c3-bd61-7c9978634ab4",
+      "name": "On Workflow Error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "41f8b60e-f0e7-4829-b6b8-70f18dd90e3e",
+      "name": "Load Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        272,
+        320
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "6deadc43-3b1b-4978-a021-7c18bffca704",
+      "name": "Mask Sensitive Data and Format Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nlet src = {};\ntry { src = $('On Workflow Error').first()?.json || {}; } catch (e) {}\nif (!src || Object.keys(src).length === 0) {\n  try { src = $('Receive Test Error Event').first()?.json || {}; } catch (e) {}\n}\nconst settingsRows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\nconst settings = {};\nfor (const r of settingsRows) settings[r.setting_key] = r.setting_value;\n\nconst dryRun = src.dry_run != null ? Boolean(src.dry_run) : (String(settings.dry_run_telegram || 'true').toLowerCase() === 'true');\nconst chatId = src.chat_id || settings.authorized_telegram_chat_id || '';\n\nconst maskSensitive = (str) => {\n  if (!str) return '';\n  return String(str)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, (m) => {\n      const c = m.replace(/\\s+/g, '');\n      return c.slice(0, 4) + ' **** **** **** ' + c.slice(-4);\n    })\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{10,20}\\d)/gi, (_, pfx, num) => pfx + '**** **** **** ' + num.replace(/\\D/g, '').slice(-4))\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return d.length >= 13 ? ('**** **** **** ' + d.slice(-4)) : m;\n    })\n    .replace(/(bearer|token|apikey|api_key|secret|password)[\\s:=]+[^\\s,;]+/gi, '$1=[REDACTED]')\n    .replace(/\\b\\d{10,20}\\b/g, (m) => '****' + m.slice(-4));\n};\n\nconst escapeHtml = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst wfName = src.workflow?.name || src.workflowName || 'Unknown Workflow';\nconst wfId = src.workflow?.id || src.workflowId || 'unknown';\nconst execId = String(src.execution?.id || src.executionId || 'manual');\nconst lastNode = src.execution?.lastNodeExecuted || src.lastNode || 'unknown';\nconst errMsg = maskSensitive(src.execution?.error?.message || src.errorMessage || 'Unknown workflow error').slice(0, 400);\n\nconst alertText = [\n  'Expense Analyzer — Workflow Error',\n  '',\n  'Workflow: ' + wfName + ' (' + wfId + ')',\n  'Execution ID: ' + execId,\n  'Failed Node: ' + lastNode,\n  'Error: ' + errMsg,\n  '',\n  'Original data was preserved safely. Check n8n execution log to retry.'\n].join('\\n').slice(0, 3800);\n\nreturn [{\n  json: {\n    transaction_id: 'ERR:' + wfId + ':' + execId,\n    notification_type: 'workflow_error',\n    notification_status: dryRun ? 'queued_dry_run' : 'pending_send',\n    user_reply: errMsg,\n    resolution_status: 'open',\n    dry_run: dryRun,\n    chat_id: chatId,\n    should_send_telegram: Boolean(!dryRun && chatId),\n    alert_text: alertText,\n    alert_html: escapeHtml(alertText)\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "6ea54988-fb31-49b5-8a26-2c59bdd17786",
+      "name": "Log Error in Queue",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        320
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CLARIFICATION_QUEUE_TABLE_ID",
+          "cachedResultName": "clarification_queue"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "transaction_id": "={{ $json.transaction_id }}",
+            "notification_type": "={{ $json.notification_type }}",
+            "notification_status": "={{ $json.notification_status }}",
+            "telegram_message_id": null,
+            "attempt_count": 1,
+            "last_attempt_at": "={{ $now.toISO() }}",
+            "next_attempt_at": null,
+            "user_reply": "={{ $json.user_reply }}",
+            "resolution_status": "open",
+            "created_at": "={{ $now.toISO() }}",
+            "resolved_at": null
+          },
+          "schema": [
+            {
+              "id": "transaction_id",
+              "displayName": "transaction_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "notification_type",
+              "displayName": "notification_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "notification_status",
+              "displayName": "notification_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "telegram_message_id",
+              "displayName": "telegram_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "attempt_count",
+              "displayName": "attempt_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_attempt_at",
+              "displayName": "last_attempt_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "next_attempt_at",
+              "displayName": "next_attempt_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "user_reply",
+              "displayName": "user_reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolution_status",
+              "displayName": "resolution_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "created_at",
+              "displayName": "created_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolved_at",
+              "displayName": "resolved_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "1acbd9fc-06c2-448c-b87c-35e10d34b9c9",
+      "name": "Live Telegram Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        944,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Mask Sensitive Data and Format Alert').item.json.should_send_telegram }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "fad994e8-959d-4e31-bcf5-9fc3510a8bcd",
+      "name": "Send Telegram Error Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1168,
+        224
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Mask Sensitive Data and Format Alert').item.json.chat_id }}",
+        "text": "={{ $('Mask Sensitive Data and Format Alert').item.json.alert_html || $('Mask Sensitive Data and Format Alert').item.json.alert_text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "id": "3914caf8-cd67-4d63-95ff-cf1ce73ecfce",
+      "name": "Dry-Run Error Logged",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1168,
+        416
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "e1",
+              "name": "logged_queue_id",
+              "value": "={{ $json.id }}",
+              "type": "number"
+            },
+            {
+              "id": "e2",
+              "name": "telegram_sent",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "e3",
+              "name": "alert_text",
+              "value": "={{ $('Mask Sensitive Data and Format Alert').item.json.alert_text }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a2ae0b0e-eb2c-471d-ac3c-cc2eb086c5e8",
+      "name": "Receive Test Error Event",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        192
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CLARIFICATION_QUEUE_TABLE_ID",
+          "cachedResultName": "clarification_queue"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $('Log Error in Queue').item.json.id }}"
+            },
+            {
+              "keyName": "notification_type",
+              "condition": "eq",
+              "keyValue": "workflow_error"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "notification_status": "sent",
+            "resolution_status": "resolved",
+            "resolved_at": "={{ $now.toISO() }}",
+            "telegram_message_id": "={{ String($('Send Telegram Error Alert').item.json.result?.message_id ?? $('Send Telegram Error Alert').item.json.message_id ?? '') }}",
+            "last_attempt_at": "={{ $now.toISO() }}"
+          },
+          "schema": [
+            {
+              "id": "notification_status",
+              "displayName": "notification_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolution_status",
+              "displayName": "resolution_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolved_at",
+              "displayName": "resolved_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "telegram_message_id",
+              "displayName": "telegram_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_attempt_at",
+              "displayName": "last_attempt_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      },
+      "id": "98309995-72cf-4e4f-bfdc-4f7f49556582",
+      "name": "Mark Error Alert Sent",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1400,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CLARIFICATION_QUEUE_TABLE_ID",
+          "cachedResultName": "clarification_queue"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $('Log Error in Queue').item.json.id }}"
+            },
+            {
+              "keyName": "notification_type",
+              "condition": "eq",
+              "keyValue": "workflow_error"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "notification_status": "queued_dry_run",
+            "resolution_status": "resolved",
+            "resolved_at": "={{ $now.toISO() }}",
+            "last_attempt_at": "={{ $now.toISO() }}"
+          },
+          "schema": [
+            {
+              "id": "notification_status",
+              "displayName": "notification_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolution_status",
+              "displayName": "resolution_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolved_at",
+              "displayName": "resolved_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "telegram_message_id",
+              "displayName": "telegram_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_attempt_at",
+              "displayName": "last_attempt_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            }
+          ]
+        }
+      },
+      "id": "f43e7404-d1e3-459b-a19a-60e2e16518b2",
+      "name": "Mark Dry-Run Error Closed",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1400,
+        416
+      ]
+    }
+  ],
+  "connections": {
+    "On Workflow Error": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "node": "Mask Sensitive Data and Format Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mask Sensitive Data and Format Alert": {
+      "main": [
+        [
+          {
+            "node": "Log Error in Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error in Queue": {
+      "main": [
+        [
+          {
+            "node": "Live Telegram Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Live Telegram Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dry-Run Error Logged",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive Test Error Event": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram Error Alert": {
+      "main": [
+        [
+          {
+            "node": "Mark Error Alert Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dry-Run Error Logged": {
+      "main": [
+        [
+          {
+            "node": "Mark Dry-Run Error Closed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Berlin",
+    "executionOrder": "v1",
+    "availableInMCP": true
+  },
+  "pinData": {}
+}

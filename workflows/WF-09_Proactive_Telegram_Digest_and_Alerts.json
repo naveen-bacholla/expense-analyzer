@@ -1,0 +1,313 @@
+{
+  "id": "wf09ProactDigest",
+  "name": "WF-09 — Proactive Telegram Digest & Alerts",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "wf09-sched",
+      "name": "Every 15 Minutes (Digest Check)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "returnAll": true
+      },
+      "id": "wf09-settings",
+      "name": "Load Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID",
+          "cachedResultName": "transactions"
+        },
+        "returnAll": true
+      },
+      "id": "wf09-tx",
+      "name": "Load Transactions",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\n// Split payments: count only the owner's share of a split expense.\nlet splitShares = {};\ntry { const ss = $('Load Split Shares').first()?.json; if (ss && ss.shares) splitShares = ss.shares; } catch (e) {}\nconst splitInfo = (t) => { const sh = splitShares[String(t.id)]; return (sh && t.flow_type === 'expense') ? sh : null; };\n\nconst sRows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\nconst settings = {};\nfor (const r of sRows) settings[r.setting_key] = r.setting_value;\nconst txs = $('Load Transactions').all().map(i => i.json).filter(r => r && r.id != null && r.review_status !== 'duplicate').map(t => ({\n  id: t.id, source_record_id: t.source_record_id, tx_fingerprint: t.tx_fingerprint,\n  flow_type: t.flow_type, payment_direction: t.payment_direction,\n  amount: splitInfo(t) ? Math.abs(Number(splitInfo(t).own_share || 0)) : Number(t.amount || 0), amount_base: splitInfo(t) ? Math.abs(Number(splitInfo(t).own_share || 0)) : Number(t.amount_base ?? t.amount ?? 0),\n  currency: t.currency || 'EUR', transaction_date: t.transaction_date || null,\n  effective_date: t.effective_date || null, booking_date: t.booking_date || null,\n  extracted_merchant: t.extracted_merchant || null, counterparty_name: t.counterparty_name || null,\n  final_category: t.final_category || 'Uncategorized', review_status: t.review_status || '', source_channel: t.source_channel || '', description: t.description || '', is_own_transfer: t.is_own_transfer || 0\n}));\nreturn [{ json: {\n  chat_id: String(settings.authorized_telegram_chat_id || ''),\n  dry_run: String(settings.dry_run_telegram || 'true').toLowerCase() === 'true',\n  payload: { transactions: txs, budget_settings: {\n    weekly_budget_limit: settings.weekly_budget_limit || null,\n    monthly_budget_limit: settings.monthly_budget_limit || null,\n    budget_warn_pct: settings.budget_warn_pct || null,\n    budget_critical_pct: settings.budget_critical_pct || null,\n    refund_mode: settings.refund_mode || 'separate'\n  } }\n}}];\n"
+      },
+      "id": "wf09-prep",
+      "name": "Prepare Digest Snapshot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://expense-analyzer-api:8080/v1/app/notifications/due",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "wf09-due",
+      "name": "Fetch Due Notifications",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_ENGINE_API_KEY_CREDENTIAL"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst prep = $('Prepare Digest Snapshot').first()?.json || {};\nconst resp = $input.first()?.json || {};\nconst due = Array.isArray(resp.due_now) ? resp.due_now : [];\nif (!due.length || !prep.chat_id || prep.dry_run) {\n  return [];\n}\nreturn due.map(n => ({\n  json: {\n    notif_id: n.notif_id,\n    chat_id: prep.chat_id,\n    body_html: n.body_html,\n    dedup_key: n.dedup_key\n  }\n}));\n"
+      },
+      "id": "wf09-expand",
+      "name": "Expand Due Messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.body_html }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "wf09-send",
+      "name": "Send Proactive Telegram Digest",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://expense-analyzer-api:8080/v1/app/notifications/{{ $('Expand Due Messages').item.json.notif_id }}/ack",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ delivered: !$json.error, error_message: $json.error ? String($json.error.message || $json.error) : null }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "wf09-ack",
+      "name": "Ack Delivery Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_ENGINE_API_KEY_CREDENTIAL"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "845d2ae2-7297-4f52-adb6-f8e875132acb",
+      "name": "Load Split Shares",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_ENGINE_API_KEY_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "http://expense-analyzer-api:8080/v1/app/splits/snapshot",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: '' }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes (Digest Check)": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "node": "Load Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Transactions": {
+      "main": [
+        [
+          {
+            "node": "Load Split Shares",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Digest Snapshot": {
+      "main": [
+        [
+          {
+            "node": "Fetch Due Notifications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Due Notifications": {
+      "main": [
+        [
+          {
+            "node": "Expand Due Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand Due Messages": {
+      "main": [
+        [
+          {
+            "node": "Send Proactive Telegram Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Proactive Telegram Digest": {
+      "main": [
+        [
+          {
+            "node": "Ack Delivery Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Split Shares": {
+      "main": [
+        [
+          {
+            "node": "Prepare Digest Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Berlin",
+    "executionOrder": "v1",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "errorWorkflow": "bxArCa18NQexY3SX"
+  },
+  "pinData": {}
+}

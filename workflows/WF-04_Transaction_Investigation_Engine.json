@@ -1,0 +1,2808 @@
+{
+  "id": "6ZyN9tdu1uq4f8cU",
+  "name": "WF-04 — Transaction Investigation Engine",
+  "active": false,
+  "nodes": [
+    {
+      "id": "6c14ca14-4751-4fb4-9528-b9e27af8893a",
+      "name": "Receive Normalized Transactions",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        288
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "4c42f227-87a2-47c2-9485-35806cb19713",
+      "name": "Load Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        272,
+        416
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "ec9897c1-485f-4d5d-89d0-9b358f86cce7",
+      "name": "Load Category Rules",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        496,
+        416
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CATEGORY_RULES_TABLE_ID",
+          "cachedResultName": "category_rules"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "9b9f329d-77f5-4def-8a9b-2d7bf6358ba3",
+      "name": "Load Known Counterparties",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        416
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_KNOWN_COUNTERPARTIES_TABLE_ID",
+          "cachedResultName": "known_counterparties"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "c5db859e-00cb-4051-aa54-05cc637c8f24",
+      "name": "Load Own Accounts",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        944,
+        416
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_OWN_ACCOUNTS_TABLE_ID",
+          "cachedResultName": "own_accounts"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "4eab0a35-5ae0-4f63-9d29-2cacad10d647",
+      "name": "Load Bank Directory",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1168,
+        416
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_BANK_DIRECTORY_TABLE_ID",
+          "cachedResultName": "bank_directory"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "b9c4d276-66d0-47b3-853e-5b8e3d755b2d",
+      "name": "Load Existing Transactions",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1392,
+        416
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID",
+          "cachedResultName": "transactions"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "20003b6c-1d5d-443e-acf8-608993dfa4c1",
+      "name": "Stage 1 Deterministic Investigation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        416
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst incoming = $('Receive Normalized Transactions').all().map(i => i.json).filter(x => x && typeof x === 'object' && Object.keys(x).length > 0);\nif (incoming.length === 0) return [];\n\n// Fail-closed keyed HMAC-SHA256 lookup map from encrypted Crypto credential node (PRESERVED)\nconst hmacRows = $('Compute Keyed HMAC-SHA256').all().map(i => i.json);\nif (!hmacRows || hmacRows.length === 0) {\n  throw new Error('Keyed HMAC-SHA256 node produced no output — refusing to process IBANs without keyed HMAC.');\n}\nconst hmacByIban = {};\nfor (const r of hmacRows) {\n  const digest = String(r.iban_hmac_hex || '').toLowerCase();\n  if (!/^[a-f0-9]{64}$/.test(digest)) {\n    throw new Error('Keyed HMAC-SHA256 failed or returned invalid digest — check Expense Analyzer IBAN HMAC credential.');\n  }\n  if (!r._is_sentinel && r._hmac_input) {\n    hmacByIban[String(r._hmac_input)] = digest;\n  }\n}\n\nconst settingsRows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\nconst settings = {};\nfor (const r of settingsRows) settings[r.setting_key] = r.setting_value;\n\nconst baseCurrency = (settings.base_currency || 'EUR').toUpperCase();\nconst minAutoConf = Number(settings.auto_categorize_min_confidence || 80);\nconst dryRunTelegram = String(settings.dry_run_telegram || 'true').toLowerCase() === 'true';\nconst authorizedChatId = String(settings.authorized_telegram_chat_id || '').trim();\nconst aiEnabled = String(settings.ai_enabled || 'false').toLowerCase() === 'true';\nconst defaultCats = ['Groceries','Dining & Coffee','Dining','Transport','Rent & Housing','Utilities','Internet / Utilities','Mobile / Telecom','Subscriptions','Shopping','Health','Fitness','Entertainment','Education','Travel','Personal Care','Gifts','Fees & Taxes','Other'];\nconst allowedCats = (() => {\n  try { return Array.from(new Set([...JSON.parse(settings.allowed_categories || '[]'), ...defaultCats])); }\n  catch (e) { return defaultCats; }\n})();\n\nconst rules = $('Load Category Rules').all().map(i => i.json)\n  .filter(r => r && r.id != null && r.active !== false)\n  .sort((a, b) => (Number(b.priority) || 0) - (Number(a.priority) || 0));\n\nconst counterparties = $('Load Known Counterparties').all().map(i => i.json).filter(r => r && r.id != null);\nconst ownAccounts = $('Load Own Accounts').all().map(i => i.json).filter(r => r && r.id != null);\nconst bankDir = $('Load Bank Directory').all().map(i => i.json).filter(r => r && r.id != null);\nconst merchantResearchRows = $('Load Merchant Research').all().map(i => i.json).filter(r => r && r.id != null);\nconst allStoredTx = $('Load Existing Transactions').all().map(i => i.json).filter(r => r && r.id != null);\nconst existingTx = allStoredTx.filter(r => r.review_status !== 'duplicate');\n\n// Non-PII structural fingerprint hash only (NEVER used on raw IBANs)\nfunction fpHash(ascii) {\n  const rightRotate = (v, a) => (v >>> a) | (v << (32 - a));\n  const maxWord = Math.pow(2, 32);\n  let result = '';\n  const words = [], hash = [], k = [], isComposite = {};\n  let primeCounter = 0;\n  for (let candidate = 2; primeCounter < 64; candidate++) {\n    if (!isComposite[candidate]) {\n      for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;\n      hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0;\n      k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;\n    }\n  }\n  const asciiBitLength = ascii.length * 8;\n  ascii += '\\x80';\n  while (ascii.length % 64 - 56) ascii += '\\x00';\n  for (let i = 0; i < ascii.length; i++) words[i >> 2] |= ascii.charCodeAt(i) << ((3 - i) % 4) * 8;\n  words[words.length] = (asciiBitLength / maxWord) | 0;\n  words[words.length] = asciiBitLength;\n  for (let j = 0; j < words.length;) {\n    const w = words.slice(j, j += 16), oldHash = hash.slice(0);\n    for (let i = 0; i < 64; i++) {\n      const w15 = w[i - 15], w2 = w[i - 2], a = hash[0], e = hash[4];\n      const temp1 = hash[7]\n        + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25))\n        + ((e & hash[5]) ^ ((~e) & hash[6]))\n        + k[i]\n        + (w[i] = (i < 16) ? w[i] : (\n          w[i - 16]\n          + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3))\n          + w[i - 7]\n          + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))\n        ) | 0);\n      const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22))\n        + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));\n      hash.unshift((temp1 + temp2) | 0);\n      hash[4] = (hash[4] + temp1) | 0;\n      hash.pop();\n    }\n    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;\n  }\n  for (let i = 0; i < 8; i++) for (let j = 3; j + 1; j--) result += (((hash[i] >> (j * 8)) & 255) < 16 ? '0' : '') + ((hash[i] >> (j * 8)) & 255).toString(16);\n  return result;\n}\n\nfunction cleanIban(raw) {\n  if (!raw) return '';\n  const s = String(raw).toUpperCase().replace(/[^A-Z0-9]/g, '');\n  if (!/^[A-Z]{2}\\d{2}[A-Z0-9]{10,30}$/.test(s)) return '';\n  return s;\n}\n\nfunction getKeyedIbanHmac(ibanClean) {\n  if (!ibanClean) return '';\n  const digest = hmacByIban[ibanClean];\n  if (!digest || !/^[a-f0-9]{64}$/.test(digest)) {\n    throw new Error('Missing keyed HMAC-SHA256 digest for valid IBAN — failing closed without unkeyed fallback.');\n  }\n  return digest;\n}\n\nfunction maskIban(iban) {\n  if (!iban) return '';\n  const s = cleanIban(iban);\n  if (!s) return String(iban).includes('*') ? String(iban) : '';\n  return s.slice(0, 4) + ' **** **** **** ' + s.slice(-4);\n}\n\nfunction maskFreeText(str) {\n  if (!str) return '';\n  return String(str)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, (m) => {\n      const c = m.replace(/\\s+/g, '');\n      return c.slice(0, 4) + ' **** **** **** ' + c.slice(-4);\n    })\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{10,20}\\d)/gi, (_, pfx, num) => {\n      const d = num.replace(/\\D/g, '');\n      return pfx + '**** **** **** ' + d.slice(-4);\n    })\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return d.length >= 13 ? ('**** **** **** ' + d.slice(-4)) : m;\n    })\n    .replace(/(Vertr-?Kontonr\\.?\\s*|Kontonr\\.?\\s*|Beitragsnr\\.?\\s*|Kunden-?Nr\\.?\\s*)([A-Z0-9-]{6,24})/gi, (_, pfx, num) => pfx + '****' + num.slice(-4));\n}\n\nfunction maskForTelegram(str) {\n  if (!str) return '';\n  return maskFreeText(str).replace(/\\b\\d{12,24}\\b/g, (m) => '****' + m.slice(-4));\n}\n\nfunction escapeHtml(str) {\n  return String(str == null ? '' : str)\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n}\n\nfunction normalizeName(name) {\n  if (!name) return '';\n  return String(name)\n    .toLowerCase()\n    .replace(/\\b(gmbh|gmb\\s*h|ag|kg|ohg|ug|e\\.v\\.|se|s\\.a\\.|s\\.a\\.r\\.l\\.|ltd|llc|inc|co\\.?|mbh)\\b/g, ' ')\n    .replace(/[^a-z0-9äöüß\\s&.+/-]/g, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction generateMerchantVariants(extracted, rawCp, desc) {\n  const variants = new Set();\n  const add = (v) => {\n    const n = normalizeName(v).replace(/\\b(fil\\.?\\s*\\d*|gir\\s*\\d*)\\b/g, '').replace(/\\s+/g, ' ').trim();\n    if (n && n.length >= 2) variants.add(n);\n  };\n  add(extracted);\n  add(rawCp);\n  for (const v of Array.from(variants)) {\n    const compact = v.replace(/\\s+/g, '');\n    if (/^v+oi(technolo|technology|scooter)?$/.test(compact)) {\n      variants.add('voi');\n      variants.add('voi technology');\n    }\n    if (v.includes('technolo') && !v.includes('technology')) variants.add(v.replace('technolo', 'technology'));\n    const first = v.split(' ')[0];\n    if (first && first.length >= 4 && !/^(paypal|sumup|klarna|stripe|adyen|abrechnung|karte|deutsche|bank|finion|einzug|sepa)$/.test(first)) {\n      variants.add(first);\n    }\n  }\n  return Array.from(variants);\n}\n\nfunction isValidYmd(y, m, d) {\n  if (y < 2000 || y > 2099 || m < 1 || m > 12 || d < 1 || d > 31) return false;\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;\n}\n\n// Mandatory transaction date/time extraction (PRESERVED UNCHANGED)\nfunction resolveTransactionDateTime(raw, desc) {\n  const bookingDate = raw.booking_date || null;\n  const valueDate = raw.value_date || null;\n  let txDate = null;\n  let txTime = null;\n  let txDateTime = null;\n  let dateSource = 'fallback';\n\n  const s = String(desc || '');\n  let m = s.match(/\\b(\\d{2})-(\\d{2})-(\\d{4})[T\\s]+(\\d{2}):(\\d{2})(?::(\\d{2}))?\\b/);\n  if (m && isValidYmd(Number(m[3]), Number(m[2]), Number(m[1])) && Number(m[4]) <= 23 && Number(m[5]) <= 59) {\n    txDate = m[3] + '-' + m[2] + '-' + m[1];\n    const tStr = m[4] + ':' + m[5] + ':' + (m[6] || '00');\n    txTime = tStr === '00:00:00' ? null : tStr;\n    txDateTime = txTime ? (txDate + 'T' + txTime + '+01:00') : null;\n    dateSource = 'description_embedded';\n  }\n  if (!txDate) {\n    m = s.match(/\\b(\\d{2})\\.(\\d{2})\\.(\\d{4})[\\sT\\/]+(\\d{2}):(\\d{2})(?::(\\d{2}))?\\b/);\n    if (m && isValidYmd(Number(m[3]), Number(m[2]), Number(m[1])) && Number(m[4]) <= 23 && Number(m[5]) <= 59) {\n      txDate = m[3] + '-' + m[2] + '-' + m[1];\n      const tStr = m[4] + ':' + m[5] + ':' + (m[6] || '00');\n      txTime = tStr === '00:00:00' ? null : tStr;\n      txDateTime = txTime ? (txDate + 'T' + txTime + '+01:00') : null;\n      dateSource = 'description_embedded';\n    }\n  }\n  if (!txDate) {\n    m = s.match(/\\b(\\d{4})-(\\d{2})-(\\d{2})[T\\s]+(\\d{2}):(\\d{2})(?::(\\d{2}))?\\b/);\n    if (m && isValidYmd(Number(m[1]), Number(m[2]), Number(m[3])) && Number(m[4]) <= 23 && Number(m[5]) <= 59) {\n      txDate = m[1] + '-' + m[2] + '-' + m[3];\n      const tStr = m[4] + ':' + m[5] + ':' + (m[6] || '00');\n      txTime = tStr === '00:00:00' ? null : tStr;\n      txDateTime = txTime ? (txDate + 'T' + txTime + '+01:00') : null;\n      dateSource = 'description_embedded';\n    }\n  }\n  if (!txDate) {\n    m = s.match(/\\b(?:vom|am|datum[:\\s]+)\\s*(\\d{2})\\.(\\d{2})\\.(\\d{4})\\b(?!\\s*[-–]\\s*\\d{2}\\.\\d{2})/i);\n    if (m && isValidYmd(Number(m[3]), Number(m[2]), Number(m[1]))) {\n      txDate = m[3] + '-' + m[2] + '-' + m[1];\n      txTime = null;\n      txDateTime = null;\n      dateSource = 'description_date_only';\n    }\n  }\n\n  if (!txDate && raw.transaction_datetime) {\n    const dtStr = String(raw.transaction_datetime);\n    const isoM = dtStr.match(/^(\\d{4}-\\d{2}-\\d{2})(?:[T\\s](\\d{2}:\\d{2}(?::\\d{2})?))?/);\n    if (isoM) {\n      txDate = isoM[1];\n      const rawT = isoM[2] ? (isoM[2].length === 5 ? isoM[2] + ':00' : isoM[2]) : null;\n      txTime = (rawT && rawT !== '00:00:00') ? rawT : (raw.transaction_time || null);\n      txDateTime = txTime ? dtStr : null;\n      dateSource = 'source_timestamp';\n    }\n  }\n  if (!txDate && raw.transaction_date && /^\\d{4}-\\d{2}-\\d{2}$/.test(String(raw.transaction_date))) {\n    txDate = String(raw.transaction_date);\n    txTime = raw.transaction_time || null;\n    txDateTime = txTime ? (txDate + 'T' + txTime + '+01:00') : null;\n    dateSource = 'source_transaction_date';\n  }\n\n  if (!txDate) {\n    txDate = bookingDate || valueDate || new Date().toISOString().slice(0, 10);\n    txTime = null;\n    txDateTime = null;\n    dateSource = bookingDate ? 'booking_date_fallback' : (valueDate ? 'value_date_fallback' : 'current_date_fallback');\n  }\n\n  return { txDate, txTime, txDateTime, bookingDate, valueDate, dateSource };\n}\n\nfunction getIsoWeekAndMonth(dateStr) {\n  if (!dateStr || !/^\\d{4}-\\d{2}-\\d{2}$/.test(dateStr)) return { isoWeek: '', monthKey: '' };\n  const [y, m, d] = dateStr.split('-').map(Number);\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  const dayNum = dt.getUTCDay() || 7;\n  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);\n  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));\n  const weekNo = Math.ceil((((dt - yearStart) / 86400000) + 1) / 7);\n  return {\n    isoWeek: dt.getUTCFullYear() + '-W' + String(weekNo).padStart(2, '0'),\n    monthKey: dateStr.slice(0, 7)\n  };\n}\n\nfunction daysBetween(d1, d2) {\n  if (!d1 || !d2) return 9999;\n  const t1 = Date.parse(d1 + 'T00:00:00Z');\n  const t2 = Date.parse(d2 + 'T00:00:00Z');\n  if (isNaN(t1) || isNaN(t2)) return 9999;\n  return Math.abs(Math.round((t1 - t2) / 86400000));\n}\n\nfunction lookupBank(ibanClean, bicClean, providedBankName, counterpartyNorm) {\n  let bankName = providedBankName || '';\n  let isPsp = false;\n  let bankEvidence = null;\n\n  const byKey = {};\n  for (const b of bankDir) byKey[String(b.lookup_key).toUpperCase()] = b;\n\n  const keysToCheck = [];\n  if (bicClean) {\n    if (bicClean.length >= 8) keysToCheck.push('BIC:' + bicClean.slice(0, 8));\n    if (bicClean.length >= 6) keysToCheck.push('BIC:' + bicClean.slice(0, 6));\n  }\n  if (ibanClean && ibanClean.startsWith('DE') && ibanClean.length >= 12) {\n    keysToCheck.push('IBAN_BANK:DE' + ibanClean.slice(4, 12));\n  }\n\n  for (const k of keysToCheck) {\n    if (byKey[k]) {\n      bankName = bankName || byKey[k].bank_name;\n      isPsp = Boolean(byKey[k].is_psp);\n      bankEvidence = 'bank_directory:' + k + ' (' + byKey[k].bank_name + (isPsp ? ', PSP' : '') + ')';\n      break;\n    }\n  }\n  if (!isPsp && /\\b(paypal|adyen|stripe|klarna|sumup|mollie|worldpay|zettle|izettle)\\b/i.test(counterpartyNorm)) {\n    isPsp = true;\n    bankEvidence = (bankEvidence ? bankEvidence + '; ' : '') + 'psp_name_detected';\n  }\n  return { bankName, isPsp, bankEvidence };\n}\n\nfunction extractPspUnderlying(desc, ref) {\n  const sources = [desc || '', ref || ''].filter(Boolean);\n  const patterns = [\n    /PP\\.\\d+\\.PP\\s*[.,\\-*\\/\\s]+([^|;]{3,40})/i,\n    /(?:PAYPAL|SUMUP|KLARNA|STRIPE|ADYEN)\\s*[*.\\s]+([A-Za-z0-9ÄÖÜäöüß&][A-Za-z0-9ÄÖÜäöüß\\s.&\\-]{2,35})(?=\\/\\/|\\s+\\d{2}-\\d{2}-\\d{4}|$)/i,\n    /Ihr Einkauf bei\\s+([^|;\\/]{3,40})/i\n  ];\n  for (const txt of sources) {\n    for (const p of patterns) {\n      const m = txt.match(p);\n      if (m && m[1]) {\n        const trimmed = m[1]\n          .replace(/\\b(kref|mref|cred|e2e|kauf|zahlung|payment|order|bestellung|vom|am|\\d{2}[.\\-]\\d{2}[.\\-]\\d{2,4})\\b.*/i, '')\n          .trim();\n        const cleaned = normalizeName(trimmed);\n        if (cleaned && cleaned.length >= 3 && !/^(paypal|sumup|klarna|stripe|adyen|kauf|zahlung|payment|online|shop|europe|gmbh|s\\.a\\.r\\.l)$/.test(cleaned)) {\n          return { display: trimmed, norm: cleaned };\n        }\n      }\n    }\n  }\n  return { display: '', norm: '' };\n}\n\nconst GENERIC_SETTLEMENT_RE = /^(abrechnung\\s+karte|kartenzahlung|kartenumsatz|ec-karte|debitkarte|kreditkarte|girocard|sepa\\s+lastschrift|lastschrift|sepa|überweisung|ueberweisung|pos|sonstige)$/i;\n\nfunction extractActualMerchant(cpName, cpNorm, desc, ref, paymentMethod, initialIsPsp) {\n  let isSharedSettlement = GENERIC_SETTLEMENT_RE.test(cpNorm) || GENERIC_SETTLEMENT_RE.test(String(cpName || '').trim());\n  let isPsp = initialIsPsp;\n  let extractedDisplay = '';\n  let extractedNorm = '';\n  let extractionMethod = 'counterparty_field';\n\n  const dStr = String(desc || '').trim();\n\n  if (/\\b(paypal|adyen|stripe|klarna|sumup|mollie)\\b/i.test(dStr)) {\n    isPsp = true;\n    const psp = extractPspUnderlying(dStr, ref);\n    if (psp.norm) {\n      extractedDisplay = psp.display;\n      extractedNorm = psp.norm;\n      extractionMethod = 'psp_description_extract';\n    } else {\n      extractionMethod = 'psp_unidentified';\n    }\n  }\n\n  if (!extractedNorm) {\n    const colM = dStr.match(/(?:einzug\\s+f(?:ü|ue)r|im\\s+auftrag\\s+von)\\s+([^\\/|;]{3,50})/i);\n    if (colM && colM[1]) {\n      const cand = colM[1].trim();\n      const candNorm = normalizeName(cand);\n      if (candNorm.length >= 3) {\n        extractedDisplay = cand;\n        extractedNorm = candNorm;\n        isSharedSettlement = true;\n        extractionMethod = 'collection_agency_description';\n      }\n    }\n  }\n\n  if (!extractedNorm && (isSharedSettlement || paymentMethod === 'card' || dStr.includes('//'))) {\n    const dblSlash = dStr.match(/^([^\\/]{2,60})\\/\\//);\n    if (dblSlash && dblSlash[1]) {\n      let cand = dblSlash[1].replace(/\\s+GIR\\s+\\d+$/i, '').trim();\n      const candNorm = normalizeName(cand);\n      if (candNorm.length >= 2 && !GENERIC_SETTLEMENT_RE.test(candNorm) && !/^(paypal|sumup)\\b/i.test(candNorm)) {\n        extractedDisplay = cand;\n        extractedNorm = candNorm;\n        extractionMethod = isSharedSettlement ? 'card_description_before_slashes' : 'card_description_confirmed';\n      }\n    } else if (isSharedSettlement) {\n      const singleSlash = dStr.match(/^([^\\/]{3,50})\\//);\n      if (singleSlash && singleSlash[1]) {\n        const cand = singleSlash[1].trim();\n        const candNorm = normalizeName(cand);\n        if (candNorm.length >= 3 && !GENERIC_SETTLEMENT_RE.test(candNorm)) {\n          extractedDisplay = cand;\n          extractedNorm = candNorm;\n          extractionMethod = 'card_description_before_slash';\n        }\n      }\n    }\n  }\n\n  if (!extractedNorm && !isSharedSettlement && !isPsp && cpNorm) {\n    extractedDisplay = cpName;\n    extractedNorm = cpNorm;\n    extractionMethod = 'counterparty_field';\n  }\n\n  return { extractedDisplay, extractedNorm, isSharedSettlement, isPsp, extractionMethod };\n}\n\nfunction testRule(rule, txCtx) {\n  if (rule.direction_filter && rule.direction_filter !== 'any' && rule.direction_filter !== txCtx.payment_direction) return false;\n  if (rule.min_amount != null && txCtx.amount < Number(rule.min_amount)) return false;\n  if (rule.max_amount != null && txCtx.amount > Number(rule.max_amount)) return false;\n\n  let hay = '';\n  if (rule.match_field === 'counterparty_iban') {\n    if (txCtx.is_psp_intermediary || txCtx.is_shared_settlement) return false;\n    hay = txCtx.counterparty_iban_hash || '';\n  } else if (rule.match_field === 'counterparty_normalized') {\n    hay = txCtx.effective_merchant_norm;\n  } else if (rule.match_field === 'description') {\n    hay = txCtx.description_lower;\n  } else if (rule.match_field === 'payment_reference') {\n    hay = txCtx.reference_lower;\n  } else {\n    hay = txCtx.combined_text;\n  }\n  if (!hay) return false;\n\n  const pat = String(rule.match_pattern || '');\n  if (!pat) return false;\n  if (rule.match_type === 'exact') return hay.toLowerCase() === pat.toLowerCase();\n  if (rule.match_type === 'contains') return hay.toLowerCase().includes(pat.toLowerCase());\n  if (rule.match_type === 'regex') {\n    try { return new RegExp(pat, 'i').test(hay); } catch (e) { return false; }\n  }\n  return false;\n}\n\nfunction detectRecurrence(priorSame, txDate, amount, knownCp) {\n  if (knownCp && knownCp.is_recurring) {\n    return { isRecurring: true, cadence: knownCp.recurrence_cadence || 'monthly', detail: 'Known recurring counterparty (' + (knownCp.recurrence_cadence || 'recurring') + ')' };\n  }\n  const similar = priorSame\n    .filter(t => (t.transaction_date || t.effective_date) && Math.abs(Number(t.amount) - amount) / Math.max(amount, 1) <= 0.15)\n    .sort((a, b) => String(a.transaction_date || a.effective_date).localeCompare(String(b.transaction_date || b.effective_date)));\n  if (similar.length >= 2) {\n    const lastDate = similar[similar.length - 1].transaction_date || similar[similar.length - 1].effective_date;\n    const prevDate = similar[similar.length - 2].transaction_date || similar[similar.length - 2].effective_date;\n    const gap1 = daysBetween(lastDate, txDate);\n    const gap0 = daysBetween(prevDate, lastDate);\n    const classifyGap = (g) => {\n      if (g >= 5 && g <= 9) return 'weekly';\n      if (g >= 12 && g <= 16) return 'biweekly';\n      if (g >= 25 && g <= 35) return 'monthly';\n      if (g >= 85 && g <= 96) return 'quarterly';\n      if (g >= 355 && g <= 375) return 'annual';\n      return null;\n    };\n    const c1 = classifyGap(gap1);\n    const c0 = classifyGap(gap0);\n    if (c1 && (!c0 || c1 === c0)) {\n      return { isRecurring: true, cadence: c1, detail: 'Detected ' + c1 + ' recurring pattern (' + similar.length + ' prior similar payments, gap ' + gap1 + 'd)' };\n    }\n  }\n  return { isRecurring: false, cadence: 'none', detail: '' };\n}\n\nfunction validateStage2Audit(resp) {\n  if (!resp || typeof resp !== 'object') return { valid: false, error: 'Non-object Stage 2 audit response' };\n  const reqFields = ['independent_merchant', 'independent_category', 'independent_flow_type', 'independent_confidence', 'agrees_with_stage1', 'supporting_evidence', 'contradictory_evidence', 'recommendation', 'reason'];\n  for (const k of reqFields) {\n    if (!(k in resp)) return { valid: false, error: 'Missing Stage 2 field: ' + k };\n  }\n  const conf = Number(resp.independent_confidence);\n  if (isNaN(conf) || conf < 0 || conf > 100) return { valid: false, error: 'Stage 2 confidence out of range' };\n  if (typeof resp.agrees_with_stage1 !== 'boolean') return { valid: false, error: 'agrees_with_stage1 must be boolean' };\n  const validFlows = ['expense', 'refund', 'income', 'own_transfer', 'unknown'];\n  if (!validFlows.includes(resp.independent_flow_type)) return { valid: false, error: 'Invalid Stage 2 flow_type' };\n  const validRecs = ['auto_confirm', 'request_clarification', 'investigate_further'];\n  if (!validRecs.includes(resp.recommendation)) return { valid: false, error: 'Invalid Stage 2 recommendation' };\n  if (resp.independent_flow_type === 'expense' && !allowedCats.includes(resp.independent_category)) {\n    return { valid: false, error: 'Stage 2 category not allowed: ' + resp.independent_category };\n  }\n  return { valid: true, audit: resp };\n}\n\n// Section 4 Evidence-Based Merchant Research Policy Evaluator (used on merchant_research cache & test hooks)\nfunction evaluateMerchantResearchPolicy(res, isUserConfirmedCache) {\n  const srcType = String(res.source_type || 'none').toLowerCase();\n  const srcUrls = Array.isArray(res.source_urls) ? res.source_urls.filter(u => /^https?:\\/\\//i.test(String(u))) : [];\n  const conflicting = Array.isArray(res.conflicting_evidence) ? res.conflicting_evidence : [];\n  const rawConf = Math.max(0, Math.min(100, Number(res.model_confidence ?? res.confidence_score ?? 0)));\n  const idVerified = Boolean(res.merchant_identity_verified ?? (srcUrls.length > 0 || isUserConfirmedCache));\n  const txCorroborated = Boolean(res.transaction_corroborated);\n  const category = allowedCats.includes(res.suggested_category) ? res.suggested_category : 'Other';\n\n  let ceiling = 45;\n  if (isUserConfirmedCache || srcType === 'user_confirmed') ceiling = 96;\n  else if (srcType === 'official_website' && srcUrls.length >= 2) ceiling = 95;\n  else if (srcType === 'official_website' && srcUrls.length >= 1) ceiling = 92;\n  else if (srcType === 'business_register' && srcUrls.length >= 1) ceiling = 88;\n  else if (srcType === 'business_directory' && srcUrls.length >= 1) ceiling = 82;\n  else if (srcType === 'credible_other' && srcUrls.length >= 1) ceiling = 72;\n\n  let calibrated = Math.min(rawConf, ceiling);\n  const notes = [];\n  if (!idVerified) { calibrated = Math.min(calibrated, 55); notes.push('Merchant identity is uncertain.'); }\n  if (!txCorroborated && !isUserConfirmedCache) {\n    calibrated = Math.min(calibrated, 84);\n    notes.push('Company identity alone cannot trigger automatic classification without corroborating transaction evidence.');\n  }\n  if (conflicting.length > 0) {\n    calibrated = Math.min(calibrated, 55);\n    notes.push('Conflicting evidence: ' + conflicting.join('; '));\n  }\n\n  let autoClassify = false;\n  let status = 'researched_needs_clarification';\n  if (conflicting.length > 0) {\n    autoClassify = false;\n    status = 'conflicting_evidence';\n  } else if (calibrated >= 90 && idVerified && (txCorroborated || isUserConfirmedCache) && category !== 'Other') {\n    autoClassify = true;\n    status = isUserConfirmedCache ? 'cached_user_confirmed' : 'researched_auto_confirmed';\n  } else if (calibrated >= 70 && isUserConfirmedCache && idVerified && category !== 'Other') {\n    autoClassify = true;\n    status = 'cached_user_confirmed';\n  } else if (calibrated >= 70) {\n    autoClassify = false;\n    status = 'researched_needs_clarification';\n  } else {\n    autoClassify = false;\n    status = 'insufficient_evidence';\n  }\n\n  return {\n    autoClassify,\n    status,\n    category,\n    calibratedConfidence: Math.round(calibrated),\n    sourceUrls: srcUrls,\n    sourceType: srcType,\n    whatEstablished: res.what_established || res.business_description || '',\n    whatUncertain: res.what_uncertain || (notes.length ? notes.join(' ') : (autoClassify ? 'None' : 'Exact transaction purpose requires confirmation.')),\n    explanation: [res.classification_explanation || '', ...notes].filter(Boolean).join(' ')\n  };\n}\n\nconst seenRecordIds = new Set(allStoredTx.map(t => t.source_record_id).filter(Boolean));\nconst seenFingerprints = new Set(allStoredTx.map(t => (t.source_channel || '') + ':' + (t.tx_fingerprint || '')).filter(Boolean));\nconst allKnownTx = existingTx.slice();\nconst ruleHits = {};\nconst nowMs = Date.now();\nconst MAX_CACHE_AGE_MS = 180 * 86400000;\n\nconst outputs = [];\n\nfor (const raw of incoming) {\n  const direction = (raw.payment_direction || 'debit').toLowerCase() === 'credit' ? 'credit' : 'debit';\n  const amount = Math.abs(Number(raw.amount || 0));\n  const currency = (raw.currency || baseCurrency).toUpperCase();\n  const amountBase = currency === baseCurrency ? amount : (raw.amount_base != null ? Math.abs(Number(raw.amount_base)) : null);\n\n  const descriptionRaw = String(raw.description || '');\n  const dtInfo = resolveTransactionDateTime(raw, descriptionRaw);\n  const transactionDate = dtInfo.txDate;\n  const transactionTime = dtInfo.txTime;\n  const txDateTime = dtInfo.txDateTime;\n  const bookingDate = dtInfo.bookingDate || '';\n  const valueDate = dtInfo.valueDate || '';\n  const effectiveDate = transactionDate;\n  const { isoWeek, monthKey } = getIsoWeekAndMonth(transactionDate);\n\n  const ibanClean = cleanIban(raw.counterparty_iban_raw || raw.counterparty_iban || '');\n  const ibanHash = ibanClean ? getKeyedIbanHmac(ibanClean) : (raw.counterparty_iban_hash || '');\n  const ibanMasked = ibanClean ? maskIban(ibanClean) : maskIban(raw.counterparty_iban || '');\n  const bicClean = String(raw.counterparty_bic || '').toUpperCase().replace(/[^A-Z0-9]/g, '');\n\n  const cpName = maskFreeText(String(raw.counterparty_name || '').trim());\n  const cpNorm = normalizeName(cpName);\n  const description = maskFreeText(descriptionRaw);\n  const paymentRef = maskFreeText(raw.payment_reference || '');\n  const paymentMethod = raw.payment_method || 'unknown';\n  const sourceChannel = raw.source_channel || 'unknown';\n  const sourceProvider = raw.source_provider || 'unknown';\n  const sourceRecordId = raw.source_record_id || ('gen:' + fpHash(JSON.stringify([sourceProvider, transactionDate, amount, currency, direction, cpNorm, description, paymentRef])).slice(0, 24));\n\n  const bankInfo = lookupBank(ibanClean, bicClean, raw.counterparty_bank_name, cpNorm);\n  const merchantInfo = extractActualMerchant(cpName, cpNorm, description, paymentRef, paymentMethod, bankInfo.isPsp);\n  const isPsp = merchantInfo.isPsp;\n  const isSharedSettlement = merchantInfo.isSharedSettlement;\n  const extractedMerchant = merchantInfo.extractedDisplay || '';\n  const effectiveMerchantNorm = merchantInfo.extractedNorm || '';\n\n  const fpBase = [\n    transactionDate,\n    amount.toFixed(2),\n    currency,\n    direction,\n    ((isPsp || isSharedSettlement) ? effectiveMerchantNorm : (ibanHash || effectiveMerchantNorm)),\n    normalizeName(paymentRef || description).slice(0, 48)\n  ].join('|');\n  const txFingerprint = raw.tx_fingerprint || fpHash(fpBase).slice(0, 32);\n\n  if (seenRecordIds.has(sourceRecordId)) {\n    outputs.push({\n      json: {\n        action: 'skip_duplicate',\n        dedup_reason: 'exact_source_record_id',\n        source_record_id: sourceRecordId,\n        tx_fingerprint: txFingerprint,\n        counterparty_name: cpName,\n        extracted_merchant: extractedMerchant || cpName,\n        amount,\n        currency,\n        transaction_date: transactionDate,\n        effective_date: effectiveDate\n      }\n    });\n    continue;\n  }\n\n  const exactFpMatch = allKnownTx.find(t => t.tx_fingerprint === txFingerprint && t.source_channel === sourceChannel);\n  if (exactFpMatch || seenFingerprints.has(sourceChannel + ':' + txFingerprint)) {\n    outputs.push({\n      json: {\n        action: 'skip_duplicate',\n        dedup_reason: 'exact_tx_fingerprint',\n        existing_id: exactFpMatch ? exactFpMatch.id : null,\n        source_record_id: sourceRecordId,\n        tx_fingerprint: txFingerprint,\n        counterparty_name: cpName,\n        extracted_merchant: extractedMerchant || cpName,\n        amount,\n        currency,\n        transaction_date: transactionDate,\n        effective_date: effectiveDate\n      }\n    });\n    continue;\n  }\n\n  // Cross-channel duplicate window.\n  // Canonical dates already prefer the payment timestamp embedded in the description (DD-MM-YYYYTHH:MM:SS).\n  // Gmail alerts only carry the alert/booking time, which can be several days after the card payment,\n  // so also accept a match when booking/value dates line up, and allow up to 7 days between canonical dates.\n  const dateKey = (v) => { const s = String(v || '').slice(0, 10); return /^\\d{4}-\\d{2}-\\d{2}$/.test(s) ? s : null; };\n  const incomingDates = [transactionDate, bookingDate, valueDate].map(dateKey).filter(Boolean);\n  const bookingAligned = (t) => {\n    const tb = [t.booking_date, t.value_date].map(dateKey).filter(Boolean);\n    const ib = [bookingDate, valueDate].map(dateKey).filter(Boolean);\n    if (tb.length && ib.length && Math.min(...tb.map(x => Math.min(...ib.map(y => daysBetween(x, y))))) <= 1) return true;\n    // one side's booking/value date equals the other side's canonical date (e.g. alert booked on the value date)\n    const tc = dateKey(t.transaction_date || t.effective_date);\n    if (tc && ib.length && Math.min(...ib.map(y => daysBetween(tc, y))) === 0) return true;\n    const ic = dateKey(transactionDate);\n    if (ic && tb.length && Math.min(...tb.map(x => daysBetween(x, ic))) === 0) return true;\n    return false;\n  };\n  const crossCandidates = allKnownTx.filter(t => {\n    if (t.id == null || t.source_channel === sourceChannel) return false;\n    if (Math.abs(Number(t.amount) - amount) >= 0.005) return false;\n    if (String(t.currency || '').toUpperCase() !== currency) return false;\n    if (t.payment_direction !== direction) return false;\n    const txGap = daysBetween(t.transaction_date || t.effective_date, transactionDate);\n    if (txGap <= 3) return true;\n    if (bookingAligned(t)) return true;\n    const otherDates = [t.transaction_date, t.effective_date, t.booking_date, t.value_date].map(dateKey).filter(Boolean);\n    const anyGap = (incomingDates.length && otherDates.length) ? Math.min(...incomingDates.map(x => Math.min(...otherDates.map(y => daysBetween(x, y))))) : 9999;\n    return txGap <= 7 || anyGap <= 7;\n  });\n\n  const strongCrossMatches = crossCandidates.filter(t => {\n    const ibanMatch = !isPsp && !isSharedSettlement && ibanHash && t.counterparty_iban_hash && t.counterparty_iban_hash === ibanHash;\n    const nameMatch = effectiveMerchantNorm && t.counterparty_normalized && (\n      t.counterparty_normalized === effectiveMerchantNorm ||\n      t.counterparty_normalized.includes(effectiveMerchantNorm) ||\n      effectiveMerchantNorm.includes(t.counterparty_normalized)\n    );\n    const refMatch = paymentRef && t.payment_reference && normalizeName(paymentRef) === normalizeName(t.payment_reference);\n    if (ibanMatch || nameMatch || refMatch) return true;\n    // Merchant missing on one side (typical for Gmail alerts): accept only when the pair is unique\n    // and the booking/value dates line up or the canonical dates are within 7 days.\n    const tNames = [t.counterparty_normalized, t.counterparty_name, t.extracted_merchant].map(x => normalizeName(String(x || ''))).filter(Boolean);\n    const iNames = [cpNorm, effectiveMerchantNorm].map(x => normalizeName(String(x || ''))).filter(Boolean);\n    const merchantMissing = tNames.length === 0 || iNames.length === 0;\n    if (!merchantMissing) return false;\n    // Merchant missing: only booking/value-date alignment is reliable; a bare 7-day gap is too weak.\n    return bookingAligned(t);\n  });\n\n  if (strongCrossMatches.length === 1) {\n    const target = strongCrossMatches[0];\n    const mergedBooking = target.booking_date || bookingDate || null;\n    const mergedValue = target.value_date || valueDate || null;\n    const targetHasRealDate = Boolean(target.transaction_date && target.transaction_date !== target.booking_date) || Boolean(target.transaction_time);\n    const incomingHasRealDate = dtInfo.dateSource === 'description_embedded' || dtInfo.dateSource === 'description_date_only' || dtInfo.dateSource === 'source_timestamp';\n    const mergedTxDate = incomingHasRealDate\n      ? transactionDate\n      : (targetHasRealDate ? (target.transaction_date || target.effective_date) : (target.transaction_date || transactionDate || mergedBooking || target.effective_date));\n    const mergedTxTime = target.transaction_time || transactionTime || null;\n    const mergedCal = getIsoWeekAndMonth(mergedTxDate);\n\n    const enrichPayload = {\n      booking_date: mergedBooking,\n      value_date: mergedValue,\n      transaction_date: mergedTxDate,\n      transaction_time: mergedTxTime,\n      effective_date: mergedTxDate,\n      iso_week: mergedCal.isoWeek || target.iso_week,\n      month_key: mergedCal.monthKey || target.month_key,\n      extracted_merchant: target.extracted_merchant || extractedMerchant || null,\n      counterparty_iban: target.counterparty_iban || ibanMasked || null,\n      counterparty_iban_hash: target.counterparty_iban_hash || ibanHash || null,\n      counterparty_bic: target.counterparty_bic || bicClean || null,\n      counterparty_bank_name: target.counterparty_bank_name || bankInfo.bankName || null,\n      payment_reference: target.payment_reference || paymentRef || null,\n      description: target.description && target.description.length >= description.length ? maskFreeText(target.description) : description\n    };\n    seenRecordIds.add(sourceRecordId);\n    outputs.push({\n      json: {\n        action: 'enrich_existing',\n        existing_id: target.id,\n        dedup_reason: 'cross_source_enrichment',\n        source_record_id: sourceRecordId,\n        tx_fingerprint: txFingerprint,\n        enrichPayload,\n        counterparty_name: target.counterparty_name || cpName,\n        extracted_merchant: enrichPayload.extracted_merchant || cpName,\n        amount,\n        currency,\n        transaction_date: mergedTxDate,\n        effective_date: mergedTxDate\n      }\n    });\n    continue;\n  }\n\n  // ==================== STAGE 1: n8n DETERMINISTIC INVESTIGATION ====================\n  const isAmbiguousDuplicate = crossCandidates.length > 0;\n  const evidence = [];\n  if (bankInfo.bankEvidence) evidence.push({ signal: 'bank_context', detail: bankInfo.bankEvidence, score: 0 });\n  if (merchantInfo.extractionMethod !== 'counterparty_field') {\n    evidence.push({\n      signal: 'merchant_extraction',\n      detail: 'Extracted \"' + (extractedMerchant || 'none') + '\" via ' + merchantInfo.extractionMethod + ' (raw counterparty: ' + (cpName || 'empty') + ')',\n      score: 0\n    });\n  }\n  evidence.push({\n    signal: 'transaction_date_resolution',\n    detail: 'transaction_date=' + transactionDate + (transactionTime ? (' ' + transactionTime) : ' (time unknown)') + ' via ' + dtInfo.dateSource + (bookingDate && bookingDate !== transactionDate ? ('; booking_date=' + bookingDate) : ''),\n    score: 0\n  });\n  if (isPsp) {\n    evidence.push({\n      signal: 'psp_intermediary',\n      detail: effectiveMerchantNorm ? ('PSP detected; extracted underlying merchant: ' + effectiveMerchantNorm) : 'PSP detected; underlying merchant could not be reliably extracted',\n      score: 0\n    });\n  }\n\n  const combinedText = [cpName, extractedMerchant, effectiveMerchantNorm, description, paymentRef, raw.raw_metadata?.umsatzart || ''].filter(Boolean).join(' ').toLowerCase();\n\n  let isOwnTransfer = false;\n  for (const oa of ownAccounts) {\n    const oaClean = cleanIban(oa.iban || '');\n    const oaHash = oa.iban_hash || (oaClean ? getKeyedIbanHmac(oaClean) : '');\n    if (!isPsp && !isSharedSettlement && ibanHash && oaHash && ibanHash === oaHash) {\n      isOwnTransfer = true;\n      evidence.push({ signal: 'own_account_iban_hmac_match', detail: 'Matched own_accounts via keyed HMAC-SHA256: ' + oa.account_label, score: 95 });\n      break;\n    }\n    const aliases = String(oa.account_aliases || '').split(',').map(s => normalizeName(s)).filter(Boolean);\n    if (aliases.some(a => a && cpNorm.includes(a)) && /\\b(umbuchung|eigene|eigenübertrag|eigenuebertrag|transfer|übertrag|sparkonto|kreditkartenabrechnung|mastercard|visa|internal|own account)\\b/i.test(combinedText)) {\n      isOwnTransfer = true;\n      evidence.push({ signal: 'own_account_alias_transfer', detail: 'Matched own_accounts alias + transfer keyword: ' + oa.account_label, score: 90 });\n      break;\n    }\n  }\n  if (!isOwnTransfer && /\\b(umbuchung|eigenübertrag|eigenuebertrag|eigene überweisung|kreditkartenabrechnung|ausgleich kreditkarte)\\b/i.test(combinedText)) {\n    isOwnTransfer = true;\n    evidence.push({ signal: 'self_transfer_keyword', detail: 'Explicit self-transfer wording in bank text', score: 85 });\n  }\n\n  const isCashWithdrawal = direction === 'debit' && !isOwnTransfer && (\n    paymentMethod === 'atm_cash' ||\n    /\\b(geldautomat|bargeldauszahlung|barabhebung|ga nr|cash withdrawal|atm)\\b/i.test(combinedText)\n  );\n\n  let isRefund = false;\n  if (direction === 'credit' && !isOwnTransfer) {\n    const hasRefundKeyword = /\\b(rückerstattung|rueckerstattung|erstattung|storno|refund|chargeback|retoure|rückzahlung|rueckzahlung|widerruf|gutschrift)\\b/i.test(combinedText);\n    const matchingPriorDebit = allKnownTx.find(t =>\n      t.payment_direction === 'debit' &&\n      daysBetween(t.transaction_date || t.effective_date, transactionDate) <= 45 &&\n      Number(t.amount) >= amount - 0.01 &&\n      (\n        (!isPsp && !isSharedSettlement && ibanHash && t.counterparty_iban_hash === ibanHash) ||\n        (effectiveMerchantNorm && t.counterparty_normalized === effectiveMerchantNorm)\n      )\n    );\n    if (hasRefundKeyword || matchingPriorDebit) {\n      isRefund = true;\n      evidence.push({\n        signal: 'refund_detection',\n        detail: [hasRefundKeyword ? 'refund keyword' : '', matchingPriorDebit ? ('prior debit #' + matchingPriorDebit.id) : ''].filter(Boolean).join(' + '),\n        score: (hasRefundKeyword && matchingPriorDebit) ? 92 : 84\n      });\n    }\n  }\n\n  const knownCp = counterparties.find(c =>\n    (!isPsp && !isSharedSettlement && ibanHash && c.counterparty_iban_hash === ibanHash) ||\n    (effectiveMerchantNorm && c.counterparty_key === effectiveMerchantNorm)\n  );\n\n  const priorSame = allKnownTx.filter(t =>\n    t.payment_direction === direction &&\n    (\n      (!isPsp && !isSharedSettlement && ibanHash && t.counterparty_iban_hash === ibanHash) ||\n      (effectiveMerchantNorm && t.counterparty_normalized === effectiveMerchantNorm)\n    )\n  );\n  const priorConfirmed = priorSame.filter(t => t.review_status === 'user_confirmed' || t.review_status === 'auto_categorized');\n\n  const rec = detectRecurrence(priorSame, transactionDate, amount, knownCp);\n  const isRecurring = rec.isRecurring;\n  if (isRecurring) evidence.push({ signal: 'recurring_pattern', detail: rec.detail, score: 15 });\n\n  const txCtx = {\n    payment_direction: direction,\n    amount,\n    is_psp_intermediary: isPsp,\n    is_shared_settlement: isSharedSettlement,\n    counterparty_iban_hash: ibanHash,\n    effective_merchant_norm: effectiveMerchantNorm,\n    description_lower: description.toLowerCase(),\n    reference_lower: paymentRef.toLowerCase(),\n    combined_text: combinedText\n  };\n\n  const matchedRules = rules.filter(r => testRule(r, txCtx));\n  let topMatchedRuleId = null;\n  let topMatchedRuleNextHits = null;\n  for (const r of matchedRules) {\n    evidence.push({ signal: 'category_rule', detail: r.rule_name + ' -> ' + r.target_category + ' (w=' + r.confidence_weight + ')', score: Number(r.confidence_weight || 50) });\n  }\n\n  let flowType = direction === 'debit' ? 'expense' : 'unknown';\n  let isIncome = false;\n  let suggestedCategory = 'Other';\n  let finalCategory = 'Uncategorized';\n  let purposeNote = '';\n  let score = 0;\n  let reviewStatus = 'pending_clarification';\n  let hardUncertainty = false;\n  const reasons = [];\n\n  if (raw.userConfirmedManual === true && raw.manualCategory) {\n    const isManualIncome = direction === 'credit' && (String(raw.flow_type || '').toLowerCase() === 'income' || String(raw.manualCategory || '').toLowerCase() === 'income');\n    flowType = isManualIncome ? 'income' : 'expense';\n    isIncome = isManualIncome;\n    suggestedCategory = isManualIncome ? 'Income' : raw.manualCategory;\n    finalCategory = isManualIncome ? 'Income' : raw.manualCategory;\n    purposeNote = raw.purpose_note || description || cpName;\n    score = 100;\n    reviewStatus = 'user_confirmed';\n    reasons.push(isManualIncome ? 'User-confirmed manual income entry via Telegram' : 'User-confirmed manual expense entry via Telegram');\n    evidence.push({ signal: 'user_manual_entry', detail: isManualIncome ? 'Direct Telegram income entry' : 'Direct Telegram expense entry', score: 100 });\n  } else if (isOwnTransfer) {\n    flowType = 'own_transfer';\n    suggestedCategory = 'Own Transfer';\n    finalCategory = 'Own Transfer';\n    purposeNote = 'Transfer between own accounts';\n    score = 92;\n    reviewStatus = 'excluded_non_expense';\n    reasons.push('Identified as transfer between own accounts (excluded from expenses)');\n  } else if (isCashWithdrawal) {\n    flowType = 'expense';\n    suggestedCategory = 'Other';\n    finalCategory = 'Uncategorized';\n    purposeNote = 'ATM / Cash withdrawal';\n    score = 40;\n    reviewStatus = 'pending_clarification';\n    hardUncertainty = true;\n    reasons.push('Cash withdrawal — purchase purpose cannot be assumed; requires clarification');\n  } else if (isRefund) {\n    flowType = 'refund';\n    suggestedCategory = 'Refund';\n    finalCategory = 'Refund';\n    purposeNote = 'Refund from ' + (extractedMerchant || cpName || 'counterparty');\n    score = 86;\n    reviewStatus = 'excluded_non_expense';\n    reasons.push('Incoming credit matched refund indicators (tracked separately from expenses)');\n  } else {\n    const candidates = {};\n    const addCandidate = (cat, fType, baseScore, purpose, isStrongAnchor, ruleObj) => {\n      if (!cat) return;\n      if (!candidates[cat]) candidates[cat] = { cat, fType, bestBase: 0, strongAnchor: false, purpose: purpose || '', ruleObj: null };\n      if (baseScore > candidates[cat].bestBase) {\n        candidates[cat].bestBase = baseScore;\n        if (purpose) candidates[cat].purpose = purpose;\n        if (ruleObj) candidates[cat].ruleObj = ruleObj;\n      }\n      if (fType && fType !== 'expense') candidates[cat].fType = fType;\n      if (isStrongAnchor) candidates[cat].strongAnchor = true;\n    };\n\n    if (knownCp && knownCp.typical_category && Number(knownCp.confirmed_count || 0) >= 1) {\n      const ibanExact = !isPsp && !isSharedSettlement && ibanHash && knownCp.counterparty_iban_hash === ibanHash;\n      const cpScore = ibanExact ? 92 : 85;\n      addCandidate(knownCp.typical_category, knownCp.typical_flow_type || flowType, cpScore, knownCp.typical_purpose, true, null);\n      evidence.push({ signal: ibanExact ? 'confirmed_unique_iban' : 'confirmed_merchant', detail: knownCp.display_name + ' (' + knownCp.confirmed_count + ' confirmed)', score: cpScore });\n    }\n\n    for (const r of matchedRules) {\n      const w = Number(r.confidence_weight || 50);\n      addCandidate(r.target_category, r.target_flow_type || flowType, w, r.default_purpose, w >= 75, r);\n    }\n\n    if (priorConfirmed.length > 0) {\n      const counts = {};\n      for (const p of priorConfirmed) counts[p.final_category] = (counts[p.final_category] || 0) + 1;\n      const topHist = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];\n      if (topHist && topHist[0] && topHist[0] !== 'Uncategorized') {\n        const histScore = Math.min(40, 20 + topHist[1] * 5);\n        evidence.push({ signal: 'historical_confirmed', detail: topHist[1] + ' prior confirmed as ' + topHist[0], score: histScore });\n        if (candidates[topHist[0]]) {\n          candidates[topHist[0]].bestBase = Math.min(95, candidates[topHist[0]].bestBase + Math.round(histScore * 0.4));\n          candidates[topHist[0]].strongAnchor = true;\n        } else {\n          addCandidate(topHist[0], flowType, Math.min(72, 45 + histScore), '', false, null);\n        }\n      }\n    }\n\n    const ranked = Object.values(candidates).sort((a, b) => b.bestBase - a.bestBase);\n    if (ranked.length > 0) {\n      const top = ranked[0];\n      suggestedCategory = top.cat;\n      purposeNote = top.purpose || '';\n      if (top.ruleObj) {\n        topMatchedRuleId = top.ruleObj.id;\n        ruleHits[topMatchedRuleId] = (ruleHits[topMatchedRuleId] || Number(top.ruleObj.hit_count || 0)) + 1;\n        topMatchedRuleNextHits = ruleHits[topMatchedRuleId];\n      }\n      if (top.fType === 'income' && direction === 'credit') {\n        flowType = 'income';\n        isIncome = true;\n      }\n      score = top.bestBase;\n\n      if (isRecurring) score = Math.min(98, score + 15);\n\n      if (!top.strongAnchor && score > 70) {\n        score = 70;\n        reasons.push('Capped at 70 because only weak/keyword signals matched without a strong merchant or IBAN anchor');\n      }\n\n      if (ranked.length > 1 && ranked[1].bestBase >= 50 && ranked[1].cat !== top.cat) {\n        score = Math.max(0, score - 30);\n        hardUncertainty = true;\n        reasons.push('Conflicting category evidence (' + top.cat + ' vs ' + ranked[1].cat + ')');\n      }\n    } else {\n      suggestedCategory = direction === 'credit' ? 'Income' : 'Other';\n      score = 20;\n      reasons.push(direction === 'credit' ? 'Unrecognized incoming credit — requires clarification' : 'No matching category rules or confirmed counterparty history');\n    }\n\n    if (isPsp && !effectiveMerchantNorm) {\n      score = Math.min(score, 40);\n      hardUncertainty = true;\n      reasons.push('Payment processed through intermediary (' + (bankInfo.bankName || 'PSP') + ') without identifying the underlying merchant');\n    }\n\n    if (!effectiveMerchantNorm || GENERIC_SETTLEMENT_RE.test(effectiveMerchantNorm)) {\n      score = Math.min(score, 45);\n      hardUncertainty = true;\n      reasons.push('Generic or missing merchant name');\n    }\n\n    if (knownCp && Number(knownCp.avg_amount) > 0 && amount > Number(knownCp.avg_amount) * 3) {\n      score = Math.max(0, score - 20);\n      reasons.push('Amount (' + amount.toFixed(2) + ' ' + currency + ') is >3x historical average (' + Number(knownCp.avg_amount).toFixed(2) + ')');\n    }\n\n    if (currency !== baseCurrency && amountBase == null) {\n      score = Math.max(0, score - 15);\n      reasons.push('Foreign currency (' + currency + ') without settled ' + baseCurrency + ' amount');\n    }\n\n    if (isAmbiguousDuplicate) {\n      score = Math.min(score, 40);\n      hardUncertainty = true;\n      reasons.push('Ambiguous similarity to existing transaction(s) — flagged for review instead of auto-merging');\n    }\n\n    if (flowType === 'income' && score >= minAutoConf && !hardUncertainty) {\n      finalCategory = 'Income';\n      reviewStatus = 'excluded_non_expense';\n      reasons.unshift('Stage 1 auto-classified as income (score ' + score + ')');\n    } else if (flowType === 'expense' && score >= minAutoConf && !hardUncertainty) {\n      finalCategory = suggestedCategory;\n      reviewStatus = 'auto_categorized';\n      reasons.unshift('Stage 1 auto-categorized with high deterministic confidence (' + score + ' >= ' + minAutoConf + ')');\n    } else {\n      finalCategory = 'Uncategorized';\n      reviewStatus = 'pending_clarification';\n      if (reasons.length === 0) reasons.push('Confidence (' + score + ') below auto-categorization threshold (' + minAutoConf + ')');\n    }\n  }\n\n  // ==================== AI MERCHANT RESEARCH STAGE (ONLY WHEN RULES/HISTORY UNCERTAIN) ====================\n  let aiResearchStatus = 'not_needed_rule_matched';\n  let aiResearchSummary = 'Classified by existing rules/history; merchant research not needed.';\n  let aiResearchSources = [];\n  let aiEstablishedText = '';\n  let stillUncertainText = '';\n\n  const displayMerchant = extractedMerchant || cpName || 'Unknown';\n\n  if (reviewStatus === 'pending_clarification') {\n    const hasBizToken = /\\b(gmbh|gmb\\s*h|ag|kg|ohg|ug|e\\.v\\.|se|ltd|llc|inc|co\\.?|markt|market|shop|store|cafe|restaurant|apotheke|fitness|club|online|tech|technolo|food|barbershop|döner|doner|kebab|bäckerei|baeckerei|hotel|bahn|reisen|service|services|media|energy|strom|gas|telecom|mobil|verlag|autohaus|tanken|tankstelle|bauhaus|drogerie|kiosk|automat|remitly|paypal|sumup|klarna|stripe|adyen|uber|voi)\\b/i.test(displayMerchant + ' ' + cpName + ' ' + description);\n    const looksLikePerson = /^[A-Za-zÄÖÜäöüß\\-]{2,20}\\s+[A-Za-zÄÖÜäöüß\\-]{2,20}(?:\\s+[A-Za-zÄÖÜäöüß\\-]{2,20})?$/.test(displayMerchant) && !hasBizToken;\n    const isP2PTransfer = paymentMethod === 'sepa_transfer' && looksLikePerson;\n    const isIneligibleCredit = direction === 'credit';\n    const isGenericDescriptor = !effectiveMerchantNorm || GENERIC_SETTLEMENT_RE.test(effectiveMerchantNorm);\n\n    if (isP2PTransfer || isIneligibleCredit || isCashWithdrawal || isGenericDescriptor) {\n      aiResearchStatus = isP2PTransfer ? 'skipped_non_merchant_p2p' : 'not_eligible_non_merchant';\n      aiEstablishedText = 'No commercial merchant research performed.';\n      stillUncertainText = isP2PTransfer\n        ? 'Unrecognized person-to-person transfer — cannot be auto-classified; requires your confirmation.'\n        : isIneligibleCredit\n          ? 'Ambiguous incoming credit — requires your confirmation.'\n          : isCashWithdrawal\n            ? 'ATM cash withdrawal — purchase purpose is unknown.'\n            : 'Generic or missing merchant descriptor.';\n      aiResearchSummary = stillUncertainText;\n    } else {\n      const variants = generateMerchantVariants(extractedMerchant, cpName, description);\n      let cacheHit = null;\n      for (const mr of merchantResearchRows) {\n        const mrNorm = normalizeName(mr.normalized_merchant_name || mr.merchant_name);\n        const mrAliases = String(mr.merchant_aliases || '').split(',').map(a => normalizeName(a)).filter(Boolean);\n        const keySet = new Set([mrNorm, ...mrAliases].filter(Boolean));\n        if (!variants.some(v => keySet.has(v))) continue;\n        const rDate = mr.research_date ? Date.parse(mr.research_date) : 0;\n        const isFresh = !rDate || (nowMs - rDate) <= MAX_CACHE_AGE_MS;\n        if (mr.user_confirmed === true || (isFresh && (mr.decision_status === 'verified_auto_eligible' || mr.decision_status === 'user_confirmed'))) {\n          cacheHit = mr;\n          break;\n        }\n      }\n\n      let researchInput = null;\n      let isUserConfirmedCache = false;\n      if (cacheHit) {\n        let cachedUrls = [];\n        try { cachedUrls = JSON.parse(cacheHit.source_urls || '[]'); } catch (e) {}\n        isUserConfirmedCache = Boolean(cacheHit.user_confirmed);\n        const txCorroborated = Boolean(\n          isUserConfirmedCache ||\n          (direction === 'debit' && (paymentMethod === 'card' || paymentMethod === 'direct_debit'))\n        );\n        researchInput = {\n          merchant_name: cacheHit.merchant_name,\n          merchant_identity_verified: true,\n          business_description: cacheHit.business_description,\n          suggested_category: cacheHit.suggested_category,\n          transaction_corroborated: txCorroborated,\n          conflicting_evidence: [],\n          source_urls: cachedUrls,\n          source_type: cacheHit.source_type,\n          confidence_score: Number(cacheHit.confidence_score || 0),\n          what_established: cacheHit.business_description,\n          what_uncertain: txCorroborated ? '' : 'Cached business description exists, but transaction details alone do not confirm exact purchase purpose.',\n          classification_explanation: cacheHit.classification_explanation\n        };\n      } else if (raw.testMerchantResearch) {\n        researchInput = raw.testMerchantResearch;\n      }\n\n      if (researchInput) {\n        const pol = evaluateMerchantResearchPolicy(researchInput, isUserConfirmedCache);\n        aiResearchStatus = pol.status;\n        aiResearchSources = pol.sourceUrls.map(u => ({ url: u, source_type: pol.sourceType }));\n        aiEstablishedText = pol.whatEstablished || ('Identified ' + displayMerchant + ' (' + pol.category + ').');\n        stillUncertainText = pol.whatUncertain;\n        aiResearchSummary = pol.explanation || aiEstablishedText;\n\n        evidence.push({\n          signal: isUserConfirmedCache ? 'merchant_research_user_confirmed' : 'merchant_research_evidence',\n          detail: pol.category + ' (calibrated=' + pol.calibratedConfidence + '%, source=' + pol.sourceType + ', urls=' + pol.sourceUrls.length + ')',\n          score: pol.calibratedConfidence\n        });\n\n        if (pol.autoClassify && !hardUncertainty && flowType === 'expense') {\n          suggestedCategory = pol.category;\n          finalCategory = pol.category;\n          score = pol.calibratedConfidence;\n          reviewStatus = 'auto_categorized';\n          purposeNote = purposeNote || pol.whatEstablished || ('Matched verified merchant research: ' + displayMerchant);\n          reasons.unshift('Auto-classified via evidence-based merchant research (' + pol.calibratedConfidence + '%, ' + pol.sourceType + ')');\n        } else {\n          if (pol.category && pol.category !== 'Other') suggestedCategory = pol.category;\n          score = pol.calibratedConfidence;\n          reviewStatus = 'pending_clarification';\n          finalCategory = 'Uncategorized';\n          reasons.push('Merchant research (' + pol.status + ', ' + pol.calibratedConfidence + '%): ' + pol.whatUncertain);\n        }\n      } else {\n        aiResearchStatus = 'awaiting_ai_search_credential';\n        aiEstablishedText = 'Extracted merchant \"' + displayMerchant + '\"; no verified research cache entry exists yet and external AI/search is not connected.';\n        stillUncertainText = 'Business activity and exact transaction purpose require user confirmation (or connecting an approved AI/search credential).';\n        aiResearchSummary = aiEstablishedText;\n      }\n    }\n  }\n\n  const stage1Audit = {\n    stage: 'stage1_n8n_deterministic',\n    extracted_merchant: extractedMerchant || cpName || null,\n    normalized_merchant: effectiveMerchantNorm || null,\n    extraction_method: merchantInfo.extractionMethod,\n    flow_type: flowType,\n    suggested_category: suggestedCategory,\n    confidence_score: score,\n    review_status: reviewStatus,\n    ai_research_status: aiResearchStatus,\n    evidence,\n    uncertainty: reasons.join('; ')\n  };\n\n  // ==================== STAGE 2 (GEMINI AUDIT) + STAGE 3 (n8n FINAL DECISION) ====================\n  let stage2Audit = {\n    stage: 'stage2_gemini_independent_audit',\n    status: aiEnabled ? 'awaiting_gemini_credential' : 'disabled_by_setting',\n    fallback_to_deterministic: true\n  };\n  let stage2TelegramNote = null;\n\n  const incomingStage2 = raw.testStage2Audit || raw.stage2AuditResponse || null;\n  if (incomingStage2 && raw.userConfirmedManual !== true) {\n    const check = validateStage2Audit(incomingStage2);\n    if (!check.valid) {\n      stage2Audit = {\n        stage: 'stage2_gemini_independent_audit',\n        status: 'validation_failed',\n        error: check.error,\n        fallback_to_deterministic: true\n      };\n      reasons.push('Stage 2 audit JSON invalid (' + check.error + ') — fell back to Stage 1 deterministic decision');\n    } else {\n      const a = check.audit;\n      const sameCategory = String(a.independent_category || '').toLowerCase() === String(suggestedCategory || '').toLowerCase();\n      const sameFlow = String(a.independent_flow_type || '').toLowerCase() === String(flowType || '').toLowerCase();\n      const agrees = Boolean(a.agrees_with_stage1) && sameCategory && sameFlow;\n      const stage2Conf = Number(a.independent_confidence);\n\n      stage2Audit = {\n        stage: 'stage2_gemini_independent_audit',\n        status: 'completed',\n        independent_merchant: a.independent_merchant,\n        independent_category: a.independent_category,\n        independent_flow_type: a.independent_flow_type,\n        independent_confidence: stage2Conf,\n        agrees_with_stage1: a.agrees_with_stage1,\n        effective_agreement: agrees,\n        supporting_evidence: a.supporting_evidence,\n        contradictory_evidence: a.contradictory_evidence,\n        recommendation: a.recommendation,\n        reason: a.reason,\n        stage3_authority: 'n8n_final_decision'\n      };\n\n      if (!agrees) {\n        reviewStatus = 'pending_clarification';\n        finalCategory = 'Uncategorized';\n        score = Math.min(score, 55);\n        reasons.push('Stage 1/Stage 2 disagreement: Stage 1=\"' + suggestedCategory + '\" (' + flowType + ') vs Gemini=\"' + a.independent_category + '\" (' + a.independent_flow_type + ', ' + stage2Conf + '%) — ' + a.reason);\n        stage2TelegramNote = 'Gemini audit disagreed: suggested ' + a.independent_category + ' (' + stage2Conf + '%) — ' + a.reason;\n      } else if (a.recommendation !== 'auto_confirm' || stage2Conf < minAutoConf || score < minAutoConf || hardUncertainty) {\n        reviewStatus = 'pending_clarification';\n        finalCategory = 'Uncategorized';\n        score = Math.min(score, stage2Conf);\n        reasons.push('Dual-verification requires clarification (Stage 1=' + stage1Audit.confidence_score + '%, Stage 2=' + stage2Conf + '%, rec=' + a.recommendation + ')');\n        stage2TelegramNote = 'Gemini audit (' + stage2Conf + '%, ' + a.recommendation + '): ' + a.reason;\n      } else {\n        const combinedScore = Math.round((score + stage2Conf) / 2);\n        score = Math.max(minAutoConf, Math.min(98, combinedScore));\n        if (flowType === 'income') { finalCategory = 'Income'; reviewStatus = 'excluded_non_expense'; }\n        else if (flowType === 'refund') { finalCategory = 'Refund'; reviewStatus = 'excluded_non_expense'; }\n        else if (flowType === 'own_transfer') { finalCategory = 'Own Transfer'; reviewStatus = 'excluded_non_expense'; }\n        else { finalCategory = suggestedCategory; reviewStatus = 'auto_categorized'; }\n        reasons.unshift('Dual-verified auto-confirmation: Stage 1 (' + stage1Audit.confidence_score + '%) and Stage 2 Gemini (' + stage2Conf + '%) agreed on ' + finalCategory);\n      }\n    }\n  }\n\n  const confidenceLevel = score >= minAutoConf ? 'high' : (score >= 50 ? 'medium' : 'low');\n  const classificationReason = reasons.join('; ');\n  const sanitizedMeta = raw.raw_metadata ? JSON.parse(maskFreeText(JSON.stringify(raw.raw_metadata))) : {};\n\n  const txRow = {\n    tx_fingerprint: txFingerprint,\n    source_channel: sourceChannel,\n    source_provider: sourceProvider,\n    source_record_id: sourceRecordId,\n    source_message_id: raw.source_message_id || null,\n    source_item_id: raw.source_item_id || null,\n    payment_direction: direction,\n    flow_type: flowType,\n    amount: amount,\n    currency: currency,\n    amount_base: amountBase,\n    transaction_date: transactionDate,\n    transaction_time: transactionTime,\n    transaction_datetime: txDateTime || null,\n    booking_date: bookingDate || null,\n    value_date: valueDate || null,\n    effective_date: effectiveDate,\n    iso_week: isoWeek,\n    month_key: monthKey,\n    counterparty_name: cpName || null,\n    extracted_merchant: extractedMerchant || cpName || null,\n    counterparty_normalized: effectiveMerchantNorm || null,\n    counterparty_iban: ibanMasked || null,\n    counterparty_iban_hash: ibanHash || null,\n    counterparty_bic: bicClean || null,\n    counterparty_bank_name: bankInfo.bankName || null,\n    is_psp_intermediary: Boolean(isPsp || isSharedSettlement),\n    description: description || null,\n    payment_reference: paymentRef || null,\n    payment_method: paymentMethod,\n    own_account_label: raw.own_account_label || null,\n    suggested_category: suggestedCategory,\n    final_category: finalCategory,\n    purpose_note: purposeNote || null,\n    confidence_score: score,\n    confidence_level: confidenceLevel,\n    classification_reason: classificationReason,\n    evidence_used_json: JSON.stringify(evidence),\n    stage1_audit_json: JSON.stringify(stage1Audit),\n    stage2_audit_json: JSON.stringify(stage2Audit),\n    ai_research_status: aiResearchStatus,\n    ai_research_summary: aiResearchSummary,\n    ai_research_sources_json: JSON.stringify(aiResearchSources),\n    review_status: reviewStatus,\n    clarification_msg_id: null,\n    clarification_sent_at: null,\n    user_resolved_at: reviewStatus === 'user_confirmed' ? new Date().toISOString() : null,\n    is_recurring: isRecurring,\n    is_refund: isRefund,\n    is_income: isIncome,\n    is_own_transfer: isOwnTransfer,\n    raw_metadata_json: JSON.stringify(sanitizedMeta)\n  };\n\n  // Section 7 Telegram clarification template: Merchant, Amount, Date, Description, Suggested category, Explanation, AI established, Still uncertain (all masked & HTML-safe)\n  const telegramPlain = reviewStatus === 'pending_clarification'\n    ? [\n        'Transaction clarification required',\n        '',\n        'Merchant: ' + maskForTelegram(displayMerchant) + (isSharedSettlement && cpName && cpName !== displayMerchant ? (' (via ' + cpName + ')') : ''),\n        'Amount: ' + amount.toFixed(2) + ' ' + currency + ' (' + direction.toUpperCase() + ')',\n        'Transaction Date: ' + transactionDate + (transactionTime ? (' ' + transactionTime) : ''),\n        (bookingDate && bookingDate !== transactionDate) ? ('Booking Date: ' + bookingDate) : null,\n        'Description: ' + (maskForTelegram(description) || 'N/A'),\n        paymentRef ? ('Reference: ' + maskForTelegram(paymentRef)) : null,\n        bankInfo.bankName ? ('Bank: ' + bankInfo.bankName + (isPsp ? ' [Payment Intermediary]' : '')) : null,\n        ibanMasked ? ('IBAN: ' + ibanMasked) : null,\n        'Suggested category: ' + suggestedCategory + ' (' + score + '%)',\n        'Short explanation: ' + maskForTelegram(classificationReason),\n        aiEstablishedText ? ('AI established: ' + maskForTelegram(aiEstablishedText)) : null,\n        stillUncertainText ? ('Still uncertain: ' + maskForTelegram(stillUncertainText)) : null,\n        stage2TelegramNote ? ('Audit note: ' + maskForTelegram(stage2TelegramNote)) : null,\n        '',\n        'Please reply to this message: Category | Purpose'\n      ].filter(x => x !== null).join('\\n').slice(0, 3600)\n    : null;\n\n  const telegramHtmlBody = telegramPlain ? escapeHtml(telegramPlain) : null;\n\n  const isManualFromTelegram = sourceChannel === 'telegram_manual';\n  const isBulkCsvImport = sourceChannel === 'csv_import' && incoming.length > 1;\n  const shouldSendClarificationTelegram = Boolean(!dryRunTelegram && authorizedChatId && reviewStatus === 'pending_clarification');\n\n  seenRecordIds.add(sourceRecordId);\n  seenFingerprints.add(sourceChannel + ':' + txFingerprint);\n  allKnownTx.push(txRow);\n\n  const isExplicitSyntheticLiveTest = Boolean(\n    raw._synthetic_test_live_gemini === true &&\n    sourceChannel === 'synthetic_test' &&\n    String(sourceRecordId || '').startsWith('SYNTH_TEST:')\n  );\n  const isP2PSkip = Boolean(\n    aiResearchStatus === 'skipped_non_merchant_p2p' ||\n    (/sepa[\\s_]*transfer|überweisung|ueberweisung|p2p/i.test(String(paymentMethod || '') + ' ' + description) &&\n      /^[A-Za-zÄÖÜäöüß\\-]{2,20}\\s+[A-Za-zÄÖÜäöüß\\-]{2,20}(?:\\s+[A-Za-zÄÖÜäöüß\\-]{2,20})?$/.test(displayMerchant) &&\n      !/\\b(gmbh|ag|kg|ohg|ug|e\\.v\\.|se|ltd|llc|inc|markt|market|shop|store|cafe|restaurant|apotheke|fitness|club|online|tech|food|hotel|bahn|service|media|energy|telecom|mobil|bauhaus|drogerie|voi)\\b/i.test(displayMerchant + ' ' + cpName + ' ' + description))\n  );\n  const isNonMerchantSkip = Boolean(\n    raw.userConfirmedManual === true ||\n    isP2PSkip ||\n    isOwnTransfer ||\n    flowType === 'own_transfer' ||\n    isCashWithdrawal ||\n    paymentMethod === 'atm_cash' ||\n    ((flowType === 'income' || flowType === 'refund') && reviewStatus === 'excluded_non_expense')\n  );\n  let geminiSkipStatus = null;\n  let geminiSkipReason = null;\n  if (raw.userConfirmedManual === true) {\n    geminiSkipStatus = 'skipped_manual_confirmed';\n    geminiSkipReason = 'Manually confirmed transaction does not need Gemini audit.';\n  } else if (isP2PSkip) {\n    geminiSkipStatus = 'skipped_non_merchant_p2p';\n    geminiSkipReason = 'Person-to-person SEPA transfer skipped before Gemini.';\n  } else if (isOwnTransfer || flowType === 'own_transfer') {\n    geminiSkipStatus = 'skipped_own_transfer';\n    geminiSkipReason = 'Confirmed own-account transfer skipped before Gemini.';\n  } else if (isCashWithdrawal || paymentMethod === 'atm_cash') {\n    geminiSkipStatus = 'skipped_atm_cash';\n    geminiSkipReason = 'ATM cash withdrawal skipped before Gemini.';\n  } else if ((flowType === 'income' || flowType === 'refund') && reviewStatus === 'excluded_non_expense') {\n    geminiSkipStatus = 'skipped_non_expense_confirmed';\n    geminiSkipReason = 'Confirmed ' + flowType + ' does not need merchant audit.';\n  }\n\n  const shouldCallWf07 = Boolean(\n    !isNonMerchantSkip &&\n    !incomingStage2 &&\n    (aiEnabled || isExplicitSyntheticLiveTest || Boolean(raw._simulate_gemini_api_error))\n  );\n\n  const geminiRequest = shouldCallWf07 ? {\n    source_channel: sourceChannel,\n    source_record_id: sourceRecordId,\n    _synthetic_test_live_gemini: isExplicitSyntheticLiveTest,\n    _simulate_gemini_api_error: raw._simulate_gemini_api_error || null,\n    extracted_merchant: extractedMerchant || cpName || '',\n    counterparty_name: cpName || '',\n    counterparty_bank_name: bankInfo.bankName || '',\n    is_psp_intermediary: Boolean(isPsp || isSharedSettlement),\n    description: description || '',\n    payment_reference: paymentRef || '',\n    amount,\n    currency,\n    payment_direction: direction,\n    payment_method: paymentMethod,\n    transaction_date: transactionDate,\n    transaction_time: transactionTime,\n    booking_date: bookingDate,\n    is_p2p_transfer: isP2PSkip,\n    is_own_transfer: Boolean(isOwnTransfer || flowType === 'own_transfer'),\n    is_cash_withdrawal: Boolean(isCashWithdrawal || paymentMethod === 'atm_cash'),\n    userConfirmedManual: Boolean(raw.userConfirmedManual),\n    ai_research_status: aiResearchStatus,\n    stage1: {\n      merchant: extractedMerchant || cpName || '',\n      category: suggestedCategory,\n      flow_type: flowType,\n      confidence: score,\n      evidence,\n      uncertainty: reasons.join('; ')\n    }\n  } : null;\n\n  if (geminiSkipStatus && !incomingStage2) {\n    stage2Audit = {\n      stage: 'stage2_gemini_independent_audit',\n      status: geminiSkipStatus,\n      reason: geminiSkipReason,\n      fallback_to_deterministic: true\n    };\n    txRow.stage2_audit_json = JSON.stringify(stage2Audit);\n  }\n\n  outputs.push({\n    json: {\n      action: 'insert_new',\n      dry_run_telegram: dryRunTelegram,\n      authorized_telegram_chat_id: authorizedChatId,\n      ai_enabled: aiEnabled,\n      should_call_wf07: shouldCallWf07,\n      gemini_skip_status: geminiSkipStatus,\n      gemini_skip_reason: geminiSkipReason,\n      gemini_request: geminiRequest,\n      needs_clarification: reviewStatus === 'pending_clarification',\n      should_send_clarification_telegram: shouldSendClarificationTelegram,\n      should_check_budget: Boolean(flowType === 'expense' && (reviewStatus === 'auto_categorized' || reviewStatus === 'user_confirmed')),\n      send_budget_notification: Boolean(!isManualFromTelegram && !isBulkCsvImport),\n      matched_rule_id: topMatchedRuleId,\n      matched_rule_next_hits: topMatchedRuleNextHits,\n      txRow,\n      stage1_audit: stage1Audit,\n      stage2_audit: stage2Audit,\n      telegram_preview: telegramPlain,\n      telegram_html_body: telegramHtmlBody,\n      _stage3_ctx: {\n        minAutoConf,\n        hardUncertainty,\n        displayMerchant,\n        isSharedSettlement,\n        cpName,\n        amount,\n        currency,\n        direction,\n        transactionDate,\n        transactionTime,\n        bookingDate,\n        description,\n        paymentRef,\n        bankName: bankInfo.bankName || null,\n        isPsp,\n        ibanMasked,\n        aiEstablishedText,\n        stillUncertainText,\n        reasons,\n        isManualFromTelegram,\n        isBulkCsvImport,\n        allowedCategories: allowedCats\n      }\n    }\n  });\n}\n\nreturn outputs;\n"
+      }
+    },
+    {
+      "id": "da598501-0f14-4920-92ff-209710759f4e",
+      "name": "Route Persistence Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1280,
+        272
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "insert_new",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "insert_new"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "enrich_existing",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "enrich_existing"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "skip_duplicate",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "skip_duplicate"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none"
+        }
+      }
+    },
+    {
+      "id": "443ae8c6-6ad8-41c4-a0dc-30e538a75e9c",
+      "name": "Insert New Transaction",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1504,
+        96
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID",
+          "cachedResultName": "transactions"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "tx_fingerprint": "={{ $json.txRow.tx_fingerprint }}",
+            "source_channel": "={{ $json.txRow.source_channel }}",
+            "source_provider": "={{ $json.txRow.source_provider }}",
+            "source_record_id": "={{ $json.txRow.source_record_id }}",
+            "source_message_id": "={{ $json.txRow.source_message_id }}",
+            "source_item_id": "={{ $json.txRow.source_item_id }}",
+            "payment_direction": "={{ $json.txRow.payment_direction }}",
+            "flow_type": "={{ $json.txRow.flow_type }}",
+            "amount": "={{ $json.txRow.amount }}",
+            "currency": "={{ $json.txRow.currency }}",
+            "amount_base": "={{ $json.txRow.amount_base }}",
+            "transaction_datetime": "={{ $json.txRow.transaction_datetime }}",
+            "booking_date": "={{ $json.txRow.booking_date }}",
+            "value_date": "={{ $json.txRow.value_date }}",
+            "effective_date": "={{ $json.txRow.effective_date }}",
+            "iso_week": "={{ $json.txRow.iso_week }}",
+            "month_key": "={{ $json.txRow.month_key }}",
+            "counterparty_name": "={{ $json.txRow.counterparty_name }}",
+            "counterparty_normalized": "={{ $json.txRow.counterparty_normalized }}",
+            "counterparty_iban": "={{ $json.txRow.counterparty_iban }}",
+            "counterparty_iban_hash": "={{ $json.txRow.counterparty_iban_hash }}",
+            "counterparty_bic": "={{ $json.txRow.counterparty_bic }}",
+            "counterparty_bank_name": "={{ $json.txRow.counterparty_bank_name }}",
+            "is_psp_intermediary": "={{ $json.txRow.is_psp_intermediary }}",
+            "description": "={{ $json.txRow.description }}",
+            "payment_reference": "={{ $json.txRow.payment_reference }}",
+            "payment_method": "={{ $json.txRow.payment_method }}",
+            "own_account_label": "={{ $json.txRow.own_account_label }}",
+            "suggested_category": "={{ $json.txRow.suggested_category }}",
+            "final_category": "={{ $json.txRow.final_category }}",
+            "purpose_note": "={{ $json.txRow.purpose_note }}",
+            "confidence_score": "={{ $json.txRow.confidence_score }}",
+            "confidence_level": "={{ $json.txRow.confidence_level }}",
+            "classification_reason": "={{ $json.txRow.classification_reason }}",
+            "evidence_used_json": "={{ $json.txRow.evidence_used_json }}",
+            "review_status": "={{ $json.txRow.review_status }}",
+            "clarification_msg_id": "={{ $json.txRow.clarification_msg_id }}",
+            "clarification_sent_at": "={{ $json.txRow.clarification_sent_at }}",
+            "user_resolved_at": "={{ $json.txRow.user_resolved_at }}",
+            "is_recurring": "={{ $json.txRow.is_recurring }}",
+            "is_refund": "={{ $json.txRow.is_refund }}",
+            "is_income": "={{ $json.txRow.is_income }}",
+            "is_own_transfer": "={{ $json.txRow.is_own_transfer }}",
+            "raw_metadata_json": "={{ $json.txRow.raw_metadata_json }}",
+            "transaction_date": "={{ $json.txRow.transaction_date }}",
+            "transaction_time": "={{ $json.txRow.transaction_time }}",
+            "extracted_merchant": "={{ $json.txRow.extracted_merchant }}",
+            "stage1_audit_json": "={{ $json.txRow.stage1_audit_json }}",
+            "stage2_audit_json": "={{ $json.txRow.stage2_audit_json }}",
+            "ai_research_status": "={{ $json.txRow.ai_research_status }}",
+            "ai_research_summary": "={{ $json.txRow.ai_research_summary }}",
+            "ai_research_sources_json": "={{ $json.txRow.ai_research_sources_json }}"
+          },
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "tx_fingerprint",
+              "id": "tx_fingerprint",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "source_channel",
+              "id": "source_channel",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "source_provider",
+              "id": "source_provider",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "source_record_id",
+              "id": "source_record_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "source_message_id",
+              "id": "source_message_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "source_item_id",
+              "id": "source_item_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "payment_direction",
+              "id": "payment_direction",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "flow_type",
+              "id": "flow_type",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "amount",
+              "id": "amount",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "currency",
+              "id": "currency",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "amount_base",
+              "id": "amount_base",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "transaction_date",
+              "id": "transaction_date",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "transaction_time",
+              "id": "transaction_time",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "transaction_datetime",
+              "id": "transaction_datetime",
+              "required": false,
+              "type": "dateTime"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "booking_date",
+              "id": "booking_date",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "value_date",
+              "id": "value_date",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "effective_date",
+              "id": "effective_date",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "iso_week",
+              "id": "iso_week",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "month_key",
+              "id": "month_key",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "counterparty_name",
+              "id": "counterparty_name",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "extracted_merchant",
+              "id": "extracted_merchant",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "counterparty_normalized",
+              "id": "counterparty_normalized",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "counterparty_iban",
+              "id": "counterparty_iban",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "counterparty_iban_hash",
+              "id": "counterparty_iban_hash",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "counterparty_bic",
+              "id": "counterparty_bic",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "counterparty_bank_name",
+              "id": "counterparty_bank_name",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "is_psp_intermediary",
+              "id": "is_psp_intermediary",
+              "required": false,
+              "type": "boolean"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "description",
+              "id": "description",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "payment_reference",
+              "id": "payment_reference",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "payment_method",
+              "id": "payment_method",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "own_account_label",
+              "id": "own_account_label",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "suggested_category",
+              "id": "suggested_category",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "final_category",
+              "id": "final_category",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "purpose_note",
+              "id": "purpose_note",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "confidence_score",
+              "id": "confidence_score",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "confidence_level",
+              "id": "confidence_level",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "classification_reason",
+              "id": "classification_reason",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "evidence_used_json",
+              "id": "evidence_used_json",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "stage1_audit_json",
+              "id": "stage1_audit_json",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "stage2_audit_json",
+              "id": "stage2_audit_json",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "review_status",
+              "id": "review_status",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "clarification_msg_id",
+              "id": "clarification_msg_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "clarification_sent_at",
+              "id": "clarification_sent_at",
+              "required": false,
+              "type": "dateTime"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "user_resolved_at",
+              "id": "user_resolved_at",
+              "required": false,
+              "type": "dateTime"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "is_recurring",
+              "id": "is_recurring",
+              "required": false,
+              "type": "boolean"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "is_refund",
+              "id": "is_refund",
+              "required": false,
+              "type": "boolean"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "is_income",
+              "id": "is_income",
+              "required": false,
+              "type": "boolean"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "is_own_transfer",
+              "id": "is_own_transfer",
+              "required": false,
+              "type": "boolean"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "raw_metadata_json",
+              "id": "raw_metadata_json",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "ai_research_status",
+              "id": "ai_research_status",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "ai_research_summary",
+              "id": "ai_research_summary",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "ai_research_sources_json",
+              "id": "ai_research_sources_json",
+              "required": false,
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a0590e76-3090-4498-b253-08fb03e71156",
+      "name": "Needs Clarification?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1728,
+        96
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Insert New Transaction').item.json.review_status }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "pending_clarification"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "c382304c-ff47-4587-8864-ca717bc68305",
+      "name": "Queue Clarification Request",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1952,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_CLARIFICATION_QUEUE_TABLE_ID",
+          "cachedResultName": "clarification_queue"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "transaction_id": "={{ String($('Insert New Transaction').item.json.id) }}",
+            "notification_type": "clarification",
+            "notification_status": "={{ $('Investigate and Score Transactions').item.json.should_send_clarification_telegram ? 'pending_send' : 'queued_dry_run' }}",
+            "telegram_message_id": null,
+            "attempt_count": 0,
+            "last_attempt_at": null,
+            "next_attempt_at": null,
+            "user_reply": null,
+            "resolution_status": "open",
+            "created_at": "={{ $now.toISO() }}",
+            "resolved_at": null
+          },
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "transaction_id",
+              "id": "transaction_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "notification_type",
+              "id": "notification_type",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "notification_status",
+              "id": "notification_status",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "telegram_message_id",
+              "id": "telegram_message_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "attempt_count",
+              "id": "attempt_count",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "last_attempt_at",
+              "id": "last_attempt_at",
+              "required": false,
+              "type": "dateTime"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "next_attempt_at",
+              "id": "next_attempt_at",
+              "required": false,
+              "type": "dateTime"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "user_reply",
+              "id": "user_reply",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "resolution_status",
+              "id": "resolution_status",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "created_at",
+              "id": "created_at",
+              "required": false,
+              "type": "dateTime"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "resolved_at",
+              "id": "resolved_at",
+              "required": false,
+              "type": "dateTime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d1385c02-549d-4e92-87f2-11d7d2374eda",
+      "name": "Format Categorized Result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1952,
+        192
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "action",
+              "type": "string",
+              "value": "inserted"
+            },
+            {
+              "id": "a2",
+              "name": "transaction_id",
+              "type": "number",
+              "value": "={{ $('Insert New Transaction').item.json.id }}"
+            },
+            {
+              "id": "a3",
+              "name": "flow_type",
+              "type": "string",
+              "value": "={{ $('Insert New Transaction').item.json.flow_type }}"
+            },
+            {
+              "id": "a4",
+              "name": "final_category",
+              "type": "string",
+              "value": "={{ $('Insert New Transaction').item.json.final_category }}"
+            },
+            {
+              "id": "a5",
+              "name": "confidence_score",
+              "type": "number",
+              "value": "={{ $('Insert New Transaction').item.json.confidence_score }}"
+            },
+            {
+              "id": "a6",
+              "name": "review_status",
+              "type": "string",
+              "value": "={{ $('Insert New Transaction').item.json.review_status }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fafd10b9-8364-42d0-9074-0a29dc14257b",
+      "name": "Enrich Existing Transaction",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1504,
+        288
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID",
+          "cachedResultName": "transactions"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.existing_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "booking_date": "={{ $json.enrichPayload.booking_date }}",
+            "value_date": "={{ $json.enrichPayload.value_date }}",
+            "counterparty_iban": "={{ $json.enrichPayload.counterparty_iban }}",
+            "counterparty_iban_hash": "={{ $json.enrichPayload.counterparty_iban_hash }}",
+            "counterparty_bic": "={{ $json.enrichPayload.counterparty_bic }}",
+            "counterparty_bank_name": "={{ $json.enrichPayload.counterparty_bank_name }}",
+            "payment_reference": "={{ $json.enrichPayload.payment_reference }}",
+            "description": "={{ $json.enrichPayload.description }}",
+            "effective_date": "={{ $json.enrichPayload.effective_date }}",
+            "iso_week": "={{ $json.enrichPayload.iso_week }}",
+            "month_key": "={{ $json.enrichPayload.month_key }}",
+            "transaction_date": "={{ $json.enrichPayload.transaction_date }}",
+            "transaction_time": "={{ $json.enrichPayload.transaction_time }}",
+            "extracted_merchant": "={{ $json.enrichPayload.extracted_merchant }}"
+          },
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "booking_date",
+              "id": "booking_date",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "value_date",
+              "id": "value_date",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "transaction_date",
+              "id": "transaction_date",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "transaction_time",
+              "id": "transaction_time",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "effective_date",
+              "id": "effective_date",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "iso_week",
+              "id": "iso_week",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "month_key",
+              "id": "month_key",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "extracted_merchant",
+              "id": "extracted_merchant",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "counterparty_iban",
+              "id": "counterparty_iban",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "counterparty_iban_hash",
+              "id": "counterparty_iban_hash",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "counterparty_bic",
+              "id": "counterparty_bic",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "counterparty_bank_name",
+              "id": "counterparty_bank_name",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "payment_reference",
+              "id": "payment_reference",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "description",
+              "id": "description",
+              "required": false,
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "9fc5fb63-8ae8-4799-8db4-88c363ed3740",
+      "name": "Format Duplicate Result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1504,
+        480
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d1",
+              "name": "status",
+              "value": "duplicate_skipped",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "43d5da7d-9a7f-4383-911b-fd92a9015b7c",
+      "name": "Is Confirmed Expense?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2040,
+        260
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.flow_type }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "expense"
+            }
+          ],
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          }
+        }
+      }
+    },
+    {
+      "id": "8c6e218c-6cb8-4adc-b1a8-7e813814c5b2",
+      "name": "Prepare Budget Payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2260,
+        220
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1",
+              "name": "iso_week",
+              "type": "string",
+              "value": "={{ $('Insert New Transaction').item.json.iso_week }}"
+            },
+            {
+              "id": "b2",
+              "name": "send_notification",
+              "type": "boolean",
+              "value": "={{ $('Investigate and Score Transactions').item.json.send_budget_notification !== false }}"
+            },
+            {
+              "id": "b3",
+              "name": "trigger_tx",
+              "type": "object",
+              "value": "={{ { id: $('Insert New Transaction').item.json.id, amount: $('Insert New Transaction').item.json.amount, final_category: $('Insert New Transaction').item.json.final_category, counterparty_name: $('Insert New Transaction').item.json.extracted_merchant || $('Insert New Transaction').item.json.counterparty_name, iso_week: $('Insert New Transaction').item.json.iso_week } }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "mode": "manual"
+      }
+    },
+    {
+      "id": "83422c18-298a-49ee-86b8-6941cf450f03",
+      "name": "Run Weekly Budget Monitor",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        2480,
+        220
+      ],
+      "parameters": {
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        },
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "cachedResultName": "WF-05B — Weekly Budget Monitor",
+          "mode": "id",
+          "value": "xTPK0SNha3LhcIji"
+        }
+      }
+    },
+    {
+      "id": "50892d1a-2751-4852-aa11-7930e9ee3c46",
+      "name": "Has Matched Rule?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1600,
+        480
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $('Investigate and Score Transactions').item.json.matched_rule_id }}",
+              "operator": {
+                "operation": "exists",
+                "singleValue": true,
+                "type": "number"
+              }
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          }
+        }
+      }
+    },
+    {
+      "id": "81abbbbb-3093-4de2-9b62-0e40de047892",
+      "name": "Increment Rule Hit Count",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1840,
+        480
+      ],
+      "parameters": {
+        "columns": {
+          "mappingMode": "defineBelow",
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "hit_count",
+              "id": "hit_count",
+              "required": false,
+              "type": "number"
+            }
+          ],
+          "value": {
+            "hit_count": "={{ $('Investigate and Score Transactions').item.json.matched_rule_next_hits }}"
+          }
+        },
+        "dataTableId": {
+          "__rl": true,
+          "cachedResultName": "category_rules",
+          "mode": "id",
+          "value": "YOUR_CATEGORY_RULES_TABLE_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $('Investigate and Score Transactions').item.json.matched_rule_id }}"
+            }
+          ]
+        },
+        "matchType": "allConditions",
+        "operation": "update",
+        "resource": "row"
+      }
+    },
+    {
+      "id": "f7ddbc33-192c-4a4a-acd9-57186176c392",
+      "name": "Prepare IBANs for Keyed HMAC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        416
+      ],
+      "parameters": {
+        "jsCode": "\nfunction cleanIban(raw) {\n  if (!raw) return '';\n  const s = String(raw).toUpperCase().replace(/[^A-Z0-9]/g, '');\n  if (!/^[A-Z]{2}\\d{2}[A-Z0-9]{10,30}$/.test(s)) return '';\n  return s;\n}\n\nconst incoming = $('Receive Normalized Transactions').all().map(i => i.json).filter(x => x && typeof x === 'object');\nconst ownAccounts = $('Load Own Accounts').all().map(i => i.json).filter(r => r && r.id != null);\n\nconst uniqueIbans = [];\nconst seen = new Set();\nconst addIban = (raw) => {\n  const c = cleanIban(raw);\n  if (c && !seen.has(c)) {\n    seen.add(c);\n    uniqueIbans.push(c);\n  }\n};\n\nfor (const tx of incoming) {\n  addIban(tx.counterparty_iban_raw);\n  addIban(tx.counterparty_iban);\n}\nfor (const oa of ownAccounts) {\n  if (!oa.iban_hash && oa.iban) addIban(oa.iban);\n}\n\nif (uniqueIbans.length === 0) {\n  return [{ json: { _hmac_idx: -1, _hmac_input: '__ea_hmac_healthcheck__', _is_sentinel: true } }];\n}\n\nreturn uniqueIbans.map((iban, idx) => ({\n  json: { _hmac_idx: idx, _hmac_input: iban, _is_sentinel: false }\n}));\n",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "4adc11b2-7955-4d67-8978-251ee5461962",
+      "name": "Compute Keyed HMAC-SHA256",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        1820,
+        416
+      ],
+      "parameters": {
+        "action": "hmac",
+        "binaryData": false,
+        "dataPropertyName": "iban_hmac_hex",
+        "encoding": "hex",
+        "type": "SHA256",
+        "value": "={{ $json._hmac_input }}"
+      },
+      "credentials": {
+        "crypto": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_IBAN_HMAC_CREDENTIAL"
+        }
+      },
+      "onError": "stopWorkflow"
+    },
+    {
+      "id": "9c322e58-d90f-4ac7-9934-e7dd64e654c1",
+      "name": "Live Clarification Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2176,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $('Investigate and Score Transactions').item.json.should_send_clarification_telegram }}",
+              "operator": {
+                "operation": "true",
+                "type": "boolean"
+              },
+              "rightValue": true
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          }
+        }
+      }
+    },
+    {
+      "id": "3df4eee6-7b55-4929-b5eb-a1f42af3f2ea",
+      "name": "Send Clarification via Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2400,
+        -96
+      ],
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        },
+        "chatId": "={{ $('Investigate and Score Transactions').item.json.authorized_telegram_chat_id }}",
+        "operation": "sendMessage",
+        "resource": "message",
+        "text": "={{ ($('Investigate and Score Transactions').item.json.telegram_html_body + '\\nOr: /clarify ' + $('Insert New Transaction').item.json.id + ' Category | Purpose').slice(0, 3900) }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "={{ '✅ ' + ($('Investigate and Score Transactions').item.json.txRow.suggested_category || 'Suggested') }}",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':s' }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Groceries",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':0' }}"
+                    }
+                  },
+                  {
+                    "text": "Dining & Coffee",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':1' }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Transport",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':2' }}"
+                    }
+                  },
+                  {
+                    "text": "Shopping",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':3' }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Health",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':4' }}"
+                    }
+                  },
+                  {
+                    "text": "Entertainment",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':5' }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Travel",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':6' }}"
+                    }
+                  },
+                  {
+                    "text": "Subscriptions",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':7' }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Utilities",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':8' }}"
+                    }
+                  },
+                  {
+                    "text": "Other",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':9' }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Family support",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':10' }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Lent / personal transfer",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':11' }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Saved / invested",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':12' }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "🔁 Own transfer",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':t' }}"
+                    }
+                  },
+                  {
+                    "text": "↩️ Refund",
+                    "additionalFields": {
+                      "callback_data": "={{ 'c:' + $('Insert New Transaction').item.json.id + ':r' }}"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "➗ Split",
+                    "additionalFields": {
+                      "callback_data": "={{ 'p:s:' + $('Insert New Transaction').item.json.id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "8b0ef219-2944-4508-8a6a-e0984e87d668",
+      "name": "Link Clarification Message to Transaction",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2624,
+        -96
+      ],
+      "parameters": {
+        "columns": {
+          "mappingMode": "defineBelow",
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "clarification_msg_id",
+              "id": "clarification_msg_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "clarification_sent_at",
+              "id": "clarification_sent_at",
+              "required": false,
+              "type": "dateTime"
+            }
+          ],
+          "value": {
+            "clarification_msg_id": "={{ String($json.result?.message_id ?? $json.message_id ?? '') }}",
+            "clarification_sent_at": "={{ $now.toISO() }}"
+          }
+        },
+        "dataTableId": {
+          "__rl": true,
+          "cachedResultName": "transactions",
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $('Insert New Transaction').item.json.id }}"
+            }
+          ]
+        },
+        "matchType": "allConditions",
+        "operation": "update",
+        "resource": "row"
+      }
+    },
+    {
+      "id": "74603f38-f107-4fab-8c82-a7055781bc46",
+      "name": "Mark Clarification Sent in Queue",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2848,
+        -96
+      ],
+      "parameters": {
+        "columns": {
+          "mappingMode": "defineBelow",
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "notification_status",
+              "id": "notification_status",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "telegram_message_id",
+              "id": "telegram_message_id",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "attempt_count",
+              "id": "attempt_count",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "last_attempt_at",
+              "id": "last_attempt_at",
+              "required": false,
+              "type": "dateTime"
+            }
+          ],
+          "value": {
+            "attempt_count": 1,
+            "last_attempt_at": "={{ $now.toISO() }}",
+            "notification_status": "sent",
+            "telegram_message_id": "={{ String($('Send Clarification via Telegram').item.json.result?.message_id ?? $('Send Clarification via Telegram').item.json.message_id ?? '') }}"
+          }
+        },
+        "dataTableId": {
+          "__rl": true,
+          "cachedResultName": "clarification_queue",
+          "mode": "id",
+          "value": "YOUR_CLARIFICATION_QUEUE_TABLE_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "id",
+              "keyValue": "={{ $('Queue Clarification Request').item.json.id }}"
+            }
+          ]
+        },
+        "matchType": "allConditions",
+        "operation": "update",
+        "resource": "row"
+      }
+    },
+    {
+      "id": "cfd2a42b-688f-4cd2-b1d3-600075ef8dd7",
+      "name": "Dry-Run Clarification Queued",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2400,
+        80
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "dc1",
+              "name": "action",
+              "type": "string",
+              "value": "inserted"
+            },
+            {
+              "id": "dc2",
+              "name": "transaction_id",
+              "type": "number",
+              "value": "={{ $('Insert New Transaction').item.json.id }}"
+            },
+            {
+              "id": "dc3",
+              "name": "review_status",
+              "type": "string",
+              "value": "pending_clarification"
+            },
+            {
+              "id": "dc4",
+              "name": "queue_id",
+              "type": "number",
+              "value": "={{ $('Queue Clarification Request').item.json.id }}"
+            },
+            {
+              "id": "dc5",
+              "name": "telegram_sent",
+              "type": "boolean",
+              "value": false
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "mode": "manual"
+      }
+    },
+    {
+      "id": "37b55c76-fc69-4627-bafc-83a519e144de",
+      "name": "Load Merchant Research",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1280,
+        416
+      ],
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "cachedResultName": "merchant_research",
+          "mode": "id",
+          "value": "YOUR_MERCHANT_RESEARCH_TABLE_ID"
+        },
+        "operation": "get",
+        "resource": "row",
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "f266cecc-34b8-4bf9-ba1e-ed7f1a67306e",
+      "name": "Eligible for Gemini Audit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1020,
+        416
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.should_call_wf07 }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "a8e54f8c-b27e-49a1-be66-7ba040e950fe",
+      "name": "Prepare WF-07 Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1240,
+        296
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nreturn $input.all().map((item, idx) => ({\n  json: item.json.gemini_request || {},\n  pairedItem: { item: idx }\n}));\n"
+      }
+    },
+    {
+      "id": "211b4456-76f1-4f15-b13d-155cc3fcab55",
+      "name": "Call WF-07 Gemini Audit",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1460,
+        296
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "r8bhvfflxtHgAVu5",
+          "cachedResultName": "WF-07 - Gemini AI Classifier (Stage 2 Independent Audit)"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "disabled": true
+    },
+    {
+      "id": "20f87c9a-b54c-4339-8b4d-9569bee59aac",
+      "name": "Investigate and Score Transactions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        416
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst incomingItems = $input.all();\nif (!incomingItems || incomingItems.length === 0) return [];\n\nfunction maskForTelegram(s) {\n  if (!s) return '';\n  return String(s)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, (m) => {\n      const c = m.replace(/\\s+/g, '');\n      return c.slice(0, 4) + ' **** **** **** ' + c.slice(-4);\n    })\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{10,20}\\d)/gi, (_, pfx, num) => pfx + '**** **** **** ' + num.replace(/\\D/g, '').slice(-4))\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return d.length >= 13 ? ('**** **** **** ' + d.slice(-4)) : m;\n    });\n}\nfunction escapeHtml(s) {\n  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction validateStage2Audit(resp, allowedCategories) {\n  if (!resp || typeof resp !== 'object' || Array.isArray(resp)) return { valid: false, error: 'Non-object Stage 2 audit response' };\n  const required = ['independent_merchant','independent_category','independent_flow_type','independent_confidence','agrees_with_stage1','supporting_evidence','contradictory_evidence','recommendation','reason'];\n  for (const k of required) {\n    if (!(k in resp)) return { valid: false, error: 'Missing required field: ' + k };\n  }\n  const validFlows = ['expense','refund','income','own_transfer','unknown'];\n  if (!validFlows.includes(resp.independent_flow_type)) return { valid: false, error: 'Invalid independent_flow_type' };\n  const validRecs = ['auto_confirm','request_clarification','investigate_further'];\n  if (!validRecs.includes(resp.recommendation)) return { valid: false, error: 'Invalid recommendation' };\n  const conf = Number(resp.independent_confidence);\n  if (isNaN(conf) || conf < 0 || conf > 100) return { valid: false, error: 'independent_confidence out of range 0-100' };\n  if (typeof resp.agrees_with_stage1 !== 'boolean') return { valid: false, error: 'agrees_with_stage1 must be boolean' };\n  if (!Array.isArray(resp.supporting_evidence) || !Array.isArray(resp.contradictory_evidence)) return { valid: false, error: 'evidence fields must be arrays' };\n  const nonExp = ['Income','Refund','Own Transfer','Uncategorized'];\n  if (resp.independent_flow_type === 'expense' && !allowedCategories.includes(resp.independent_category)) {\n    return { valid: false, error: 'independent_category not allowed: ' + resp.independent_category };\n  }\n  if (resp.independent_flow_type !== 'expense' && !nonExp.includes(resp.independent_category) && !allowedCategories.includes(resp.independent_category)) {\n    return { valid: false, error: 'unrecognized non-expense category: ' + resp.independent_category };\n  }\n  const serialized = JSON.stringify(resp);\n  if (/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/.test(serialized) || /\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/.test(serialized)) {\n    return { valid: false, error: 'AI output contained unmasked IBAN or card-like number' };\n  }\n  return { valid: true, audit: resp };\n}\n\n// Detect whether input arrived directly from Stage 1 (skip path) or from Call WF-07 Gemini Audit (AI path)\nlet eligibleStage1Items = [];\ntry {\n  eligibleStage1Items = $('Eligible for Gemini Audit?').all(0).map(i => i.json);\n} catch (e) {\n  eligibleStage1Items = [];\n}\n\nconst results = [];\nfor (let idx = 0; idx < incomingItems.length; idx++) {\n  const cur = incomingItems[idx].json || {};\n\n  // Passthrough path (not from WF-07): strip internal helper fields and forward cleanly\n  if (cur.action === 'insert_new' || cur.action === 'enrich_existing' || cur.action === 'skip_duplicate') {\n    const clean = { ...cur };\n    delete clean._stage3_ctx;\n    delete clean.gemini_request;\n    results.push({ json: clean, pairedItem: { item: idx } });\n    continue;\n  }\n\n  // AI return path (from Call WF-07 Gemini Audit success or error branch)\n  const s1 = eligibleStage1Items[idx];\n  if (!s1 || !s1.txRow) {\n    throw new Error('Stage 3 could not pair WF-07 output with Stage 1 item at index ' + idx);\n  }\n  const ctx = s1._stage3_ctx || {};\n  const minAutoConf = Number(ctx.minAutoConf || 80);\n  const hardUncertainty = Boolean(ctx.hardUncertainty);\n  const allowedCategories = Array.isArray(ctx.allowedCategories) ? ctx.allowedCategories : [];\n  const txRow = { ...s1.txRow };\n  const reasons = Array.isArray(ctx.reasons) ? [...ctx.reasons] : [];\n  let suggestedCategory = txRow.suggested_category;\n  let finalCategory = txRow.final_category;\n  let flowType = txRow.flow_type;\n  let score = Number(txRow.confidence_score || 0);\n  let reviewStatus = txRow.review_status;\n  let stage2TelegramNote = null;\n  let stage2Audit;\n\n  if (cur.error || cur.fallback_to_deterministic === true || cur.status !== 'completed' || !cur.audit_result) {\n    const errMsg = String(cur.error?.message || cur.error || cur.reason || 'WF-07 unavailable or returned fallback');\n    stage2Audit = {\n      stage: 'stage2_gemini_independent_audit',\n      status: cur.status || 'subworkflow_error',\n      ai_used: Boolean(cur.ai_used),\n      model_used: cur.model_used || 'models/gemini-3-flash-preview',\n      error: errMsg,\n      fallback_to_deterministic: true\n    };\n    reasons.push('Stage 2 Gemini fallback (' + stage2Audit.status + ') — retained Stage 1 deterministic decision');\n  } else {\n    const check = validateStage2Audit(cur.audit_result, allowedCategories);\n    if (!check.valid) {\n      stage2Audit = {\n        stage: 'stage2_gemini_independent_audit',\n        status: 'validation_failed',\n        ai_used: Boolean(cur.ai_used),\n        model_used: cur.model_used || 'models/gemini-3-flash-preview',\n        error: check.error,\n        fallback_to_deterministic: true\n      };\n      reasons.push('Stage 2 audit JSON invalid (' + check.error + ') — fell back to Stage 1 deterministic decision');\n    } else {\n      const a = check.audit;\n      const sameCategory = String(a.independent_category || '').toLowerCase() === String(suggestedCategory || '').toLowerCase();\n      const sameFlow = String(a.independent_flow_type || '').toLowerCase() === String(flowType || '').toLowerCase();\n      const agrees = Boolean(a.agrees_with_stage1) && sameCategory && sameFlow;\n      const stage2Conf = Number(a.independent_confidence);\n\n      stage2Audit = {\n        stage: 'stage2_gemini_independent_audit',\n        status: 'completed',\n        ai_used: Boolean(cur.ai_used),\n        model_used: cur.model_used || 'models/gemini-3-flash-preview',\n        independent_merchant: a.independent_merchant,\n        independent_category: a.independent_category,\n        independent_flow_type: a.independent_flow_type,\n        independent_confidence: stage2Conf,\n        agrees_with_stage1: a.agrees_with_stage1,\n        effective_agreement: agrees,\n        supporting_evidence: a.supporting_evidence,\n        contradictory_evidence: a.contradictory_evidence,\n        recommendation: a.recommendation,\n        reason: a.reason,\n        stage3_authority: 'n8n_final_decision'\n      };\n\n      if (!agrees) {\n        reviewStatus = 'pending_clarification';\n        finalCategory = 'Uncategorized';\n        score = Math.min(score, 55);\n        reasons.push('Stage 1/Stage 2 disagreement: Stage 1=\"' + suggestedCategory + '\" (' + flowType + ') vs Gemini=\"' + a.independent_category + '\" (' + a.independent_flow_type + ', ' + stage2Conf + '%) — ' + a.reason);\n        stage2TelegramNote = 'Gemini audit disagreed: suggested ' + a.independent_category + ' (' + stage2Conf + '%) — ' + a.reason;\n      } else if (a.recommendation !== 'auto_confirm' || stage2Conf < minAutoConf || score < minAutoConf || hardUncertainty) {\n        reviewStatus = 'pending_clarification';\n        finalCategory = 'Uncategorized';\n        score = Math.min(score, stage2Conf);\n        reasons.push('Dual-verification requires clarification (Stage 1=' + s1.stage1_audit.confidence_score + '%, Stage 2=' + stage2Conf + '%, rec=' + a.recommendation + ')');\n        stage2TelegramNote = 'Gemini audit (' + stage2Conf + '%, ' + a.recommendation + '): ' + a.reason;\n      } else {\n        const combinedScore = Math.round((score + stage2Conf) / 2);\n        score = Math.max(minAutoConf, Math.min(98, combinedScore));\n        if (flowType === 'income') { finalCategory = 'Income'; reviewStatus = 'excluded_non_expense'; }\n        else if (flowType === 'refund') { finalCategory = 'Refund'; reviewStatus = 'excluded_non_expense'; }\n        else if (flowType === 'own_transfer') { finalCategory = 'Own Transfer'; reviewStatus = 'excluded_non_expense'; }\n        else { finalCategory = suggestedCategory; reviewStatus = 'auto_categorized'; }\n        reasons.unshift('Dual-verified auto-confirmation: Stage 1 (' + s1.stage1_audit.confidence_score + '%) and Stage 2 Gemini (' + stage2Conf + '%) agreed on ' + finalCategory);\n      }\n    }\n  }\n\n  const confidenceLevel = score >= minAutoConf ? 'high' : (score >= 50 ? 'medium' : 'low');\n  const classificationReason = reasons.join('; ');\n  txRow.final_category = finalCategory;\n  txRow.confidence_score = score;\n  txRow.confidence_level = confidenceLevel;\n  txRow.classification_reason = classificationReason;\n  txRow.stage2_audit_json = JSON.stringify(stage2Audit);\n  txRow.review_status = reviewStatus;\n\n  const srcLabels = { gmail: 'Gmail bank alert', csv_import: 'CSV/PDF upload', enable_banking: 'Bank sync (Enable Banking)', telegram_manual: 'Manual entry in Telegram', manual: 'Manual entry' };\n  const srcLabel = srcLabels[txRow.source_channel] || String(txRow.source_channel || 'unknown');\n  const fmtDeDate = (d) => { const m = String(d || '').match(/^(d{4})-(d{2})-(d{2})/); return m ? (m[3] + '.' + m[2] + '.' + m[1]) : String(d || ''); };\n  const curCode = String(ctx.currency || 'EUR').toUpperCase();\n  const amtText = Number(ctx.amount || 0).toFixed(2).replace('.', ',') + (curCode === 'EUR' ? ' €' : ' ' + cur) + (String(ctx.direction || 'debit').toLowerCase() === 'credit' ? ' (incoming)' : '');\n  const whenText = fmtDeDate(ctx.transactionDate) + (ctx.transactionTime ? (' ' + String(ctx.transactionTime).slice(0, 5)) : '') + ' (Berlin)';\n  const storeText = maskForTelegram(ctx.displayMerchant) + (ctx.isSharedSettlement && ctx.cpName && ctx.cpName !== ctx.displayMerchant ? (' (via ' + ctx.cpName + ')') : '');\n  const telegramPlain = reviewStatus === 'pending_clarification'\n    ? [\n        '❓ Which category is this payment?',\n        '',\n        '🏪 Store: ' + storeText,\n        '💶 Amount: ' + amtText,\n        '🕒 When: ' + whenText,\n        (ctx.bookingDate && ctx.bookingDate !== ctx.transactionDate) ? ('🏦 Booked: ' + fmtDeDate(ctx.bookingDate)) : null,\n        '📥 Source: ' + srcLabel,\n        ctx.description ? ('📝 ' + maskForTelegram(ctx.description).slice(0, 160)) : null,\n        '',\n        '💡 Suggested: ' + suggestedCategory + ' (' + score + '%)',\n        'Tap a button below, or reply to this message: Category | Purpose'\n      ].filter(x => x !== null).join('\\n').slice(0, 3600)\n    : null;\n\n  const telegramHtmlBody = telegramPlain ? escapeHtml(telegramPlain) : null;\n  const shouldSendClarificationTelegram = Boolean(!s1.dry_run_telegram && s1.authorized_telegram_chat_id && reviewStatus === 'pending_clarification');\n\n  results.push({\n    json: {\n      action: 'insert_new',\n      dry_run_telegram: s1.dry_run_telegram,\n      authorized_telegram_chat_id: s1.authorized_telegram_chat_id,\n      ai_enabled: s1.ai_enabled,\n      needs_clarification: reviewStatus === 'pending_clarification',\n      should_send_clarification_telegram: shouldSendClarificationTelegram,\n      should_check_budget: Boolean(flowType === 'expense' && (reviewStatus === 'auto_categorized' || reviewStatus === 'user_confirmed')),\n      send_budget_notification: Boolean(!ctx.isManualFromTelegram && !ctx.isBulkCsvImport),\n      matched_rule_id: s1.matched_rule_id,\n      matched_rule_next_hits: s1.matched_rule_next_hits,\n      txRow,\n      stage1_audit: s1.stage1_audit,\n      stage2_audit: stage2Audit,\n      telegram_preview: telegramPlain,\n      telegram_html_body: telegramHtmlBody\n    },\n    pairedItem: { item: idx }\n  });\n}\n\n// Split feature: bulk imports must not send one clarification message per payment.\n{\n  const insertedNew = results.filter(r => r.json && r.json.action === 'insert_new');\n  const newExpenses = insertedNew.filter(r => ((r.json.txRow || {}).flow_type === 'expense'));\n  const srcs = new Set(insertedNew.map(r => String((r.json.txRow || {}).source_channel || '')));\n  let priorBank = false;\n  try { priorBank = $('Load Existing Transactions').all().some(i => i.json && i.json.source_channel === 'enable_banking'); } catch (e) {}\n  const bulkBatch = srcs.has('csv_import') || (srcs.has('enable_banking') && !priorBank) || newExpenses.length > 5;\n  for (const r of results) {\n    r.json.bulk_alert_batch = bulkBatch;\n    r.json.should_send_clarification_telegram = false; // review cards replace per-payment clarification messages\n  }\n}\n\nreturn results;\n"
+      }
+    },
+    {
+      "id": "nti_prep_req_001",
+      "name": "Prepare Shadow Engine Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        680
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\n// Allowlist adapter matching app/services/wf04_adapter.py::wf04_to_engine_request()\n// NEVER forwards raw IBANs, raw metadata, card numbers, or credentials.\nfunction maskSensitive(str) {\n  if (!str) return null;\n  return String(str)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[\\s-]*[A-Z0-9*]){10,30}\\b/g, (m) => {\n      const c = m.replace(/[\\s-]+/g, '').toUpperCase();\n      return c.length < 12 ? m : (c.slice(0, 4) + ' **** **** ' + c.slice(-4));\n    })\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{10,20}\\d)/gi, (_, pfx, num) => pfx + '**** **** **** ' + num.replace(/\\D/g, '').slice(-4))\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return (d.length >= 13 && d.length <= 19) ? ('**** **** **** ' + d.slice(-4)) : m;\n    })\n    .replace(/\\b(KREF|MREF|CRED|EREF)([:+])([^\\s|;,]+)/gi, '$1$2[REDACTED]')\n    .replace(/\\b(AIza[0-9A-Za-z_\\-]{20,}|sk-[0-9A-Za-z_\\-]{20,})\\b/g, '[REDACTED_KEY]');\n}\n\nconst insertedItems = $input.all();\nconst stage3Items = (() => {\n  try { return $('Investigate and Score Transactions').all(); } catch (e) { return []; }\n})();\nconst existingById = new Map();\nfor (const s3 of stage3Items) {\n  const sr = s3.json?.txRow?.source_record_id;\n  if (sr) existingById.set(sr, s3.json);\n}\n\nconst out = [];\nfor (let i = 0; i < insertedItems.length; i++) {\n  const ins = insertedItems[i].json || {};\n  const pairedIdx = typeof insertedItems[i].pairedItem?.item === 'number' ? insertedItems[i].pairedItem.item : i;\n  const s3 = existingById.get(ins.source_record_id) || stage3Items[pairedIdx]?.json || {};\n  const tx = s3.txRow || ins;\n  const amt = Number(tx.amount);\n  const curRaw = String(tx.currency || 'EUR').trim().toUpperCase();\n  const validCur = /^[A-Z]{3}$/.test(curRaw) ? curRaw : 'EUR';\n  const validDir = ['debit', 'credit', 'unknown'].includes(String(tx.payment_direction || '').toLowerCase())\n    ? String(tx.payment_direction).toLowerCase()\n    : 'unknown';\n  const validChannel = ['csv_import', 'gmail', 'manual', 'api', 'other'].includes(String(tx.source_channel || ''))\n    ? String(tx.source_channel)\n    : 'other';\n\n  const engineRequest = {\n    source_channel: validChannel,\n    source_provider: String(tx.source_provider || 'generic').slice(0, 100),\n    source_record_id: String(tx.source_record_id || ('tx:' + (ins.id ?? i))).slice(0, 200),\n    source_message_id: tx.source_message_id ? String(tx.source_message_id).slice(0, 200) : null,\n    payment_direction: validDir,\n    amount: (Number.isFinite(amt) && amt > 0) ? amt : 0.01,\n    currency: validCur,\n    transaction_date: tx.transaction_date || null,\n    transaction_time: tx.transaction_time || null,\n    booking_date: tx.booking_date || null,\n    value_date: tx.value_date || null,\n    counterparty_name: tx.counterparty_name ? String(maskSensitive(tx.counterparty_name)).slice(0, 200) : null,\n    counterparty_iban_masked: tx.counterparty_iban ? String(maskSensitive(tx.counterparty_iban)).slice(0, 40) : null,\n    counterparty_iban_hash: tx.counterparty_iban_hash ? String(tx.counterparty_iban_hash).slice(0, 128) : null,\n    counterparty_bic: tx.counterparty_bic ? String(tx.counterparty_bic).slice(0, 20) : null,\n    counterparty_bank_name: tx.counterparty_bank_name ? String(tx.counterparty_bank_name).slice(0, 160) : null,\n    description: tx.description ? String(maskSensitive(tx.description)).slice(0, 2000) : null,\n    payment_reference: tx.payment_reference ? String(maskSensitive(tx.payment_reference)).slice(0, 1000) : null,\n    payment_method: tx.payment_method ? String(tx.payment_method).slice(0, 60) : null,\n    own_account_label: tx.own_account_label ? String(tx.own_account_label).slice(0, 120) : null,\n    own_account_match_hint: Boolean(tx.is_own_transfer),\n    is_recurring_hint: Boolean(tx.is_recurring),\n  };\n\n  out.push({\n    json: {\n      engine_request: engineRequest,\n      shadow_meta: {\n        transaction_id: ins.id != null ? String(ins.id) : '',\n        source_record_id: engineRequest.source_record_id,\n        source_channel: engineRequest.source_channel,\n        wf04_flow_type: String(tx.flow_type || ''),\n        wf04_final_category: String(tx.final_category || ''),\n        wf04_review_status: String(tx.review_status || ''),\n      },\n    },\n    pairedItem: { item: i },\n  });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "nti_http_call_01",
+      "name": "Call Shadow Intelligence Engine",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1824,
+        680
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_ENGINE_API_KEY_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "http://expense-analyzer-api:8080/v1/analyze",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.engine_request }}",
+        "options": {
+          "timeout": 4000
+        }
+      }
+    },
+    {
+      "id": "nti_build_rec_01",
+      "name": "Build Shadow Result Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2048,
+        680
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\n// Adapter matching app/services/wf04_adapter.py::engine_response_to_shadow_record()\n// Maps 9 engine transaction types -> 5 WF-04 flow_type values while preserving all 9 types separately.\n// Safe fallback on timeout, 4xx, 5xx, auth error, unreachable, or malformed response.\nconst FLOW_MAP = {\n  expense: 'expense',\n  bank_fee: 'expense',\n  income: 'income',\n  refund: 'refund',\n  reversal: 'refund',\n  own_transfer: 'own_transfer',\n  third_party_transfer: 'unknown',\n  cash_withdrawal: 'unknown',\n  unknown: 'unknown',\n};\n\nfunction sanitize(val, maxLen = 500) {\n  if (val === null || val === undefined) return '';\n  let s = typeof val === 'string' ? val : JSON.stringify(val);\n  s = s\n    .replace(/\\b(AIza[0-9A-Za-z_\\-]{20,}|sk-[0-9A-Za-z_\\-]{20,})\\b/g, '[REDACTED_KEY]')\n    .replace(/x-api-key['\"]?\\s*[:=]\\s*['\"]?[^\\s'\",}]+/gi, 'x-api-key=[REDACTED]')\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[\\s-]*[A-Z0-9*]){10,30}\\b/g, (m) => {\n      const c = m.replace(/[\\s-]+/g, '').toUpperCase();\n      return c.length < 12 ? m : (c.slice(0, 4) + ' **** **** ' + c.slice(-4));\n    })\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return (d.length >= 13 && d.length <= 19) ? ('**** **** **** ' + d.slice(-4)) : m;\n    })\n    .replace(/\\b(KREF|MREF|CRED|EREF)([:+])([^\\s|;,]+)/gi, '$1$2[REDACTED]');\n  return s.slice(0, maxLen);\n}\n\nconst responses = $input.all();\nconst prepItems = (() => {\n  try { return $('Prepare Shadow Engine Request').all(); } catch (e) { return []; }\n})();\nconst nowIso = new Date().toISOString();\n\nreturn responses.map((item, i) => {\n  const resp = item.json || {};\n  const pairedIdx = typeof item.pairedItem?.item === 'number' ? item.pairedItem.item : i;\n  const meta = prepItems[pairedIdx]?.json?.shadow_meta || {};\n\n  const isValid = Boolean(\n    !resp.error &&\n    resp.transaction_type &&\n    typeof resp.transaction_type.transaction_type === 'string' &&\n    resp.recommendation &&\n    resp.governance &&\n    resp.governance.writes_to_ledger === false\n  );\n\n  if (!isValid) {\n    const errRaw = resp.error?.message || resp.error || (resp.detail ? String(resp.detail) : 'Malformed or incomplete shadow engine response');\n    return {\n      json: {\n        transaction_id: meta.transaction_id || '',\n        source_record_id: meta.source_record_id || '',\n        source_channel: meta.source_channel || '',\n        analyzed_at: nowIso,\n        engine_version: String(resp.engine_version || 'unknown'),\n        processing_status: 'error_fallback',\n        merchant_status: '',\n        merchant_display_name: '',\n        processor_name: '',\n        engine_transaction_type: '',\n        mapped_wf04_flow_type: '',\n        proposed_category: '',\n        classification_status: '',\n        wf04_flow_type: meta.wf04_flow_type || '',\n        wf04_final_category: meta.wf04_final_category || '',\n        wf04_review_status: meta.wf04_review_status || '',\n        duplicate_status: '',\n        duplicate_candidates_json: '[]',\n        evidence_strength: '',\n        confidence_score: null,\n        warnings_json: '[]',\n        recommendation: '',\n        explanation: '',\n        error_detail: sanitize(errRaw, 400),\n      },\n      pairedItem: { item: i },\n    };\n  }\n\n  const engType = String(resp.transaction_type.transaction_type);\n  const mappedFlow = FLOW_MAP[engType] || 'unknown';\n  const dupMatches = Array.isArray(resp.duplicate?.matches)\n    ? resp.duplicate.matches.map((m) => ({\n        candidate_source_record_id: m.candidate_source_record_id,\n        candidate_source_channel: m.candidate_source_channel,\n        status: m.status,\n      }))\n    : [];\n  const warnings = Array.isArray(resp.warnings) ? resp.warnings.map((w) => sanitize(w, 240)) : [];\n  const confScore = (resp.confidence && typeof resp.confidence.confidence_score === 'number')\n    ? resp.confidence.confidence_score\n    : null;\n\n  return {\n    json: {\n      transaction_id: meta.transaction_id || '',\n      source_record_id: meta.source_record_id || String(resp.source_record_id || ''),\n      source_channel: meta.source_channel || '',\n      analyzed_at: nowIso,\n      engine_version: String(resp.engine_version || ''),\n      processing_status: 'completed',\n      merchant_status: String(resp.merchant?.status || ''),\n      merchant_display_name: sanitize(resp.merchant?.display_name || '', 160),\n      processor_name: sanitize(resp.processor?.processor_name || '', 120),\n      engine_transaction_type: engType,\n      mapped_wf04_flow_type: mappedFlow,\n      proposed_category: resp.classification?.category ? String(resp.classification.category) : '',\n      classification_status: String(resp.classification?.status || ''),\n      wf04_flow_type: meta.wf04_flow_type || '',\n      wf04_final_category: meta.wf04_final_category || '',\n      wf04_review_status: meta.wf04_review_status || '',\n      duplicate_status: String(resp.duplicate?.status || ''),\n      duplicate_candidates_json: JSON.stringify(dupMatches),\n      evidence_strength: String(resp.confidence?.evidence_strength || ''),\n      confidence_score: confScore,\n      warnings_json: JSON.stringify(warnings),\n      recommendation: String(resp.recommendation || ''),\n      explanation: sanitize(resp.explanation || '', 600),\n      error_detail: '',\n    },\n    pairedItem: { item: i },\n  };\n});\n"
+      }
+    },
+    {
+      "id": "nti_store_res_01",
+      "name": "Store Shadow Result",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2272,
+        680
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": false,
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHADOW_INTELLIGENCE_RESULTS_TABLE_ID",
+          "cachedResultName": "shadow_intelligence_results"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "transaction_id": "={{ $json.transaction_id }}",
+            "source_record_id": "={{ $json.source_record_id }}",
+            "source_channel": "={{ $json.source_channel }}",
+            "analyzed_at": "={{ $json.analyzed_at }}",
+            "engine_version": "={{ $json.engine_version }}",
+            "processing_status": "={{ $json.processing_status }}",
+            "merchant_status": "={{ $json.merchant_status }}",
+            "merchant_display_name": "={{ $json.merchant_display_name }}",
+            "processor_name": "={{ $json.processor_name }}",
+            "engine_transaction_type": "={{ $json.engine_transaction_type }}",
+            "mapped_wf04_flow_type": "={{ $json.mapped_wf04_flow_type }}",
+            "proposed_category": "={{ $json.proposed_category }}",
+            "classification_status": "={{ $json.classification_status }}",
+            "wf04_flow_type": "={{ $json.wf04_flow_type }}",
+            "wf04_final_category": "={{ $json.wf04_final_category }}",
+            "wf04_review_status": "={{ $json.wf04_review_status }}",
+            "duplicate_status": "={{ $json.duplicate_status }}",
+            "duplicate_candidates_json": "={{ $json.duplicate_candidates_json }}",
+            "evidence_strength": "={{ $json.evidence_strength }}",
+            "confidence_score": "={{ $json.confidence_score }}",
+            "warnings_json": "={{ $json.warnings_json }}",
+            "recommendation": "={{ $json.recommendation }}",
+            "explanation": "={{ $json.explanation }}",
+            "error_detail": "={{ $json.error_detail }}"
+          },
+          "schema": [
+            {
+              "id": "transaction_id",
+              "displayName": "transaction_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "source_record_id",
+              "displayName": "source_record_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "source_channel",
+              "displayName": "source_channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "analyzed_at",
+              "displayName": "analyzed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "engine_version",
+              "displayName": "engine_version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "processing_status",
+              "displayName": "processing_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "merchant_status",
+              "displayName": "merchant_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "merchant_display_name",
+              "displayName": "merchant_display_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "processor_name",
+              "displayName": "processor_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "engine_transaction_type",
+              "displayName": "engine_transaction_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "mapped_wf04_flow_type",
+              "displayName": "mapped_wf04_flow_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "proposed_category",
+              "displayName": "proposed_category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "classification_status",
+              "displayName": "classification_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "wf04_flow_type",
+              "displayName": "wf04_flow_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "wf04_final_category",
+              "displayName": "wf04_final_category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "wf04_review_status",
+              "displayName": "wf04_review_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "duplicate_status",
+              "displayName": "duplicate_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "duplicate_candidates_json",
+              "displayName": "duplicate_candidates_json",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "evidence_strength",
+              "displayName": "evidence_strength",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "confidence_score",
+              "displayName": "confidence_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "warnings_json",
+              "displayName": "warnings_json",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "recommendation",
+              "displayName": "recommendation",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "explanation",
+              "displayName": "explanation",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "error_detail",
+              "displayName": "error_detail",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "815d52f8-c56b-45c7-a795-b017eec10015",
+      "name": "Prepare Review Enqueue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1728,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Only uncertain (pending clarification) new expenses enter the one-at-a-time review queue.\n// Confidently auto-categorized payments are saved quietly.\nconst inserted = $('Insert New Transaction').all().map(i => i.json).filter(r => r && r.id != null);\nconst settingsRows = $('Load Settings').all().map(i => i.json).filter(r => r && r.setting_key);\nconst settings = {};\nfor (const r of settingsRows) settings[r.setting_key] = r.setting_value;\nconst dryRun = String(settings.dry_run_telegram || 'true').toLowerCase() === 'true';\nconst chatId = String(settings.authorized_telegram_chat_id || '').trim();\nlet received = [];\ntry { received = $('Receive Normalized Transactions').all().map(i => i.json); } catch (e) {}\nconst syncReplyExpected = received.some(r => r && r.sync_reply_expected === true);\nconst inputDry = received.some(r => r && (r.dry_run === true || r.dry_run_telegram === true));\n\nconst uncertain = inserted.filter(t => t.review_status === 'pending_clarification' && t.flow_type !== 'income' && !t.is_own_transfer);\nconst sources = new Set(inserted.map(t => t.source_channel));\nconst isCsv = sources.has('csv_import');\nconst bulk = isCsv || uncertain.length > 1;\n// CSV upload and manual /banksync reply in the chat; their reply carries the heads-up / card.\n// CSV upload reply carries the heads-up. Manual /banksync gets its summary, and the card/heads-up is sent separately by this workflow.\nconst replyExpected = isCsv;\nreturn [{ json: {\n  enqueue_body: { items: uncertain.map(t => ({ transaction_id: Number(t.id), source_channel: t.source_channel })), bulk },\n  uncertain_count: uncertain.length,\n  bulk,\n  reply_expected: replyExpected,\n  dry_run: dryRun || inputDry,\n  chat_id: chatId\n} }];\n"
+      }
+    },
+    {
+      "id": "fdc6833c-1014-4273-86ea-396de79acf18",
+      "name": "Send Review Notice",
+      "type": "CUSTOM.telegramDynamicKeyboard",
+      "typeVersion": 1,
+      "position": [
+        2280,
+        420
+      ],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "keyboardJson": "={{ JSON.stringify($json.inline_keyboard || { rows: [] }) }}",
+        "text": "={{ $json.text }}"
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL"
+        }
+      },
+      "maxTries": 4,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "2254f1b7-2229-4fde-aa64-dfe6559479ff",
+      "name": "Enqueue Review Items",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1840,
+        420
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_ENGINE_API_KEY_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "http://expense-analyzer-api:8080/v1/app/review-queue/enqueue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.enqueue_body) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "f3865372-923c-4cc8-a329-52f1eb596918",
+      "name": "Build Review Notice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2060,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const prep = $('Prepare Review Enqueue').first()?.json || {};\nconst res = $input.first()?.json || {};\nif (!prep.uncertain_count || prep.dry_run || !prep.chat_id || prep.reply_expected) return [];\nconst kb = (rows) => ({ rows: rows.map(r => ({ row: { buttons: r.map(b => ({ text: b[0], additionalFields: { callback_data: b[1] } })) } })) });\nif (res.action === 'heads_up') {\n  const n = Number(res.waiting || prep.uncertain_count);\n  return [{ json: { chat_id: prep.chat_id, text: '🔎 ' + n + ' new payment' + (n === 1 ? '' : 's') + ' need review — tap ▶️ Start review', inline_keyboard: kb([[['▶️ Start review', 'q:go']]]) } }];\n}\nif (res.action === 'card' && res.transaction_id != null) {\n  const t = $('Insert New Transaction').all().map(i => i.json).find(r => Number(r.id) === Number(res.transaction_id));\n  if (!t) return [];\n  const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n  const mask = (s) => String(s || '').replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\\b/g, '****');\n  const generic = /^(abrechnung\\s+karte|kartenzahlung|unknown|n\\/a)?$/i;\n  let store = String(t.extracted_merchant || '').trim();\n  if (!store || generic.test(store)) store = String(t.counterparty_name || '').trim();\n  if (!store || generic.test(store)) store = String(t.description || '').replace(/\\s+/g, ' ').trim();\n  store = mask(store || 'Unknown').slice(0, 40);\n  const d = String(t.transaction_date || t.booking_date || '');\n  const m = d.match(/^(\\d{4})-(\\d{2})-(\\d{2})/);\n  const time = t.transaction_time ? String(t.transaction_time).slice(0, 5) : '';\n  const when = (m ? m[3] + '.' + m[2] + '.' + m[1] : d) + (time ? ' ' + time : '') + ' (Berlin)';\n  const labels = { gmail: 'Gmail bank alert', csv_import: 'CSV upload', enable_banking: 'Bank sync', telegram_manual: 'Manual entry', manual: 'Manual entry' };\n  const sug = String(t.suggested_category || '').trim();\n  const sugLabel = sug && sug !== 'Uncategorized' ? sug : 'Other';\n  const waiting = Number(res.waiting || 0);\n  const lines = ['❓ <b>Review payment</b>', '🏪 ' + esc(store), '💶 €' + Math.abs(Number(t.amount_base ?? t.amount ?? 0)).toFixed(2), '🕒 ' + when, '🏷 Suggested: ' + esc(sugLabel), '📥 ' + esc(labels[t.source_channel] || t.source_channel || 'unknown')];\n  if (waiting) lines.push('… ' + waiting + ' more waiting after this one');\n  const id = Number(t.id);\n  return [{ json: { chat_id: prep.chat_id, text: lines.join('\\n'), inline_keyboard: kb([\n    [['✅ ' + sugLabel, 'q:ok:' + id]],\n    [['✏️ Change category', 'q:ch:' + id], ['➗ Split', 'p:s:' + id]],\n    [['⏭ Skip', 'q:sk:' + id]]\n  ]) } }];\n}\nreturn [];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Receive Normalized Transactions": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "node": "Load Category Rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Category Rules": {
+      "main": [
+        [
+          {
+            "node": "Load Known Counterparties",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Known Counterparties": {
+      "main": [
+        [
+          {
+            "node": "Load Own Accounts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Own Accounts": {
+      "main": [
+        [
+          {
+            "node": "Load Bank Directory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Investigate and Score Transactions": {
+      "main": [
+        [
+          {
+            "node": "Route Persistence Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Persistence Action": {
+      "main": [
+        [
+          {
+            "node": "Insert New Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Enrich Existing Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Duplicate Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert New Transaction": {
+      "main": [
+        [
+          {
+            "node": "Has Matched Rule?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare Shadow Engine Request",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare Review Enqueue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Clarification?": {
+      "main": [
+        [
+          {
+            "node": "Queue Clarification Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Categorized Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Categorized Result": {
+      "main": [
+        [
+          {
+            "node": "Is Confirmed Expense?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Confirmed Expense?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Budget Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Budget Payload": {
+      "main": [
+        [
+          {
+            "node": "Run Weekly Budget Monitor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Matched Rule?": {
+      "main": [
+        [
+          {
+            "node": "Increment Rule Hit Count",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Needs Clarification?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Increment Rule Hit Count": {
+      "main": [
+        [
+          {
+            "node": "Needs Clarification?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Existing Transactions": {
+      "main": [
+        [
+          {
+            "node": "Prepare IBANs for Keyed HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare IBANs for Keyed HMAC": {
+      "main": [
+        [
+          {
+            "node": "Compute Keyed HMAC-SHA256",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Keyed HMAC-SHA256": {
+      "main": [
+        [
+          {
+            "node": "Stage 1 Deterministic Investigation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Clarification Request": {
+      "main": [
+        [
+          {
+            "node": "Live Clarification Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Live Clarification Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Send Clarification via Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dry-Run Clarification Queued",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Clarification via Telegram": {
+      "main": [
+        [
+          {
+            "node": "Link Clarification Message to Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Link Clarification Message to Transaction": {
+      "main": [
+        [
+          {
+            "node": "Mark Clarification Sent in Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Bank Directory": {
+      "main": [
+        [
+          {
+            "node": "Load Merchant Research",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Merchant Research": {
+      "main": [
+        [
+          {
+            "node": "Load Existing Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stage 1 Deterministic Investigation": {
+      "main": [
+        [
+          {
+            "node": "Eligible for Gemini Audit?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Eligible for Gemini Audit?": {
+      "main": [
+        [
+          {
+            "node": "Prepare WF-07 Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Investigate and Score Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare WF-07 Request": {
+      "main": [
+        [
+          {
+            "node": "Call WF-07 Gemini Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF-07 Gemini Audit": {
+      "main": [
+        [
+          {
+            "node": "Investigate and Score Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Investigate and Score Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Shadow Engine Request": {
+      "main": [
+        [
+          {
+            "node": "Call Shadow Intelligence Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Shadow Intelligence Engine": {
+      "main": [
+        [
+          {
+            "node": "Build Shadow Result Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Shadow Result Record": {
+      "main": [
+        [
+          {
+            "node": "Store Shadow Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Review Enqueue": {
+      "main": [
+        [
+          {
+            "node": "Enqueue Review Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enqueue Review Items": {
+      "main": [
+        [
+          {
+            "node": "Build Review Notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Review Notice": {
+      "main": [
+        [
+          {
+            "node": "Send Review Notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Berlin",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "errorWorkflow": "bxArCa18NQexY3SX"
+  },
+  "pinData": {}
+}

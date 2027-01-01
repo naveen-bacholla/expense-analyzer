@@ -1,0 +1,70 @@
+[
+  {
+    "setting_key": "authorized_telegram_chat_id",
+    "setting_value": "YOUR_TELEGRAM_CHAT_ID"
+  },
+  {
+    "setting_key": "weekly_budget_limit",
+    "setting_value": "30"
+  },
+  {
+    "setting_key": "monthly_budget_limit",
+    "setting_value": "130"
+  },
+  {
+    "setting_key": "budget_warn_pct",
+    "setting_value": "80"
+  },
+  {
+    "setting_key": "budget_critical_pct",
+    "setting_value": "100"
+  },
+  {
+    "setting_key": "base_currency",
+    "setting_value": "EUR"
+  },
+  {
+    "setting_key": "timezone",
+    "setting_value": "Europe/Berlin"
+  },
+  {
+    "setting_key": "week_start",
+    "setting_value": "monday"
+  },
+  {
+    "setting_key": "refund_mode",
+    "setting_value": "separate"
+  },
+  {
+    "setting_key": "dry_run_telegram",
+    "setting_value": "false"
+  },
+  {
+    "setting_key": "initial_bank",
+    "setting_value": "Deutsche Bank Germany"
+  },
+  {
+    "setting_key": "ai_provider",
+    "setting_value": "Gemini"
+  },
+  {
+    "setting_key": "ai_enabled",
+    "setting_value": "false"
+  },
+  {
+    "setting_key": "budget_last_alert_level",
+    "setting_value": "normal"
+  },
+  {
+    "setting_key": "allowed_categories",
+    "setting_value": "[\"Groceries\", \"Dining & Coffee\", \"Transport\", \"Rent & Housing\", \"Utilities\", \"Subscriptions\", \"Shopping\", \"Health\", \"Entertainment\", \"Education\", \"Travel\", \"Personal Care\", \"Gifts\", \"Fees & Taxes\", \"Other\", \"Family support\", \"Saved / invested\", \"Lent / personal transfer\", \"Dining\", \"Mobile / Telecom\", \"Internet / Utilities\", \"Fitness\"]"
+  },
+  {
+    "setting_key": "auto_categorize_min_confidence",
+    "setting_value": "80"
+  },
+  {
+    "setting_key": "telegram_last_update_id",
+    "setting_value": "0"
+  }
+]

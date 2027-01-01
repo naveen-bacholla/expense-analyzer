@@ -1,0 +1,360 @@
+{
+  "id": "b8mr3yOVULifVw8w",
+  "name": "WF-01 — Gmail Transaction Ingestion",
+  "active": false,
+  "nodes": [
+    {
+      "id": "a2b89f1f-e217-4c8e-8fc2-14da77ec6696",
+      "name": "Schedule Gmail Sync",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        120
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "40e44728-37aa-443a-a5d5-66d6301a3189",
+      "name": "Manual Gmail Sync",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        280
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "4df11595-662d-4678-9af3-69344ffa8eff",
+      "name": "Fetch Candidate Bank Emails (Read-Only)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        260,
+        200
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "YOUR_GMAIL_CREDENTIAL"
+        }
+      },
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 50,
+        "simple": false,
+        "filters": {
+          "q": "(from:info.deutsche-bank.de OR from:deutsche-bank.de OR from:db.com OR from:db.de) (subject:(Betragsbuchung OR Kontowecker OR Umsatzbenachrichtigung OR Kontobewegung OR Abbuchung OR Gutschrift OR \"Account Alert\" OR \"Transaction Notification\" OR \"Account Movement\" OR \"Debit Notification\" OR \"Credit Notification\") -subject:\"Kontostands-Information\" -subject:\"Digitalen Postfach\" -subject:\"monatliche Zusammenfassung\") newer_than:14d",
+          "readStatus": "both",
+          "includeSpamTrash": false
+        }
+      }
+    },
+    {
+      "id": "92149ae7-4eb0-41e2-82e6-9b978ffb376e",
+      "name": "Receive Synthetic Email Input",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        260,
+        440
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "f89619ff-d78e-40cd-a831-667eea277443",
+      "name": "Load Processed Gmail Records",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        520,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_TRANSACTIONS_TABLE_ID",
+          "cachedResultName": "transactions"
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "37cb0517-8a7d-4819-b3a1-35121aa3661b",
+      "name": "Route to Email Provider Adapter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nlet gmailSettingsRows = [];\ntry {\n  gmailSettingsRows = $('Load Gmail Ingestion Settings').all().map(i => i.json).filter(r => r && r.setting_key);\n} catch (e) { gmailSettingsRows = []; }\nconst gmailSettings = {};\nfor (const r of gmailSettingsRows) gmailSettings[r.setting_key] = r.setting_value;\n// Safe default is 'shadow': detects and parses emails but NEVER commits transactions to WF-04 until verified and explicitly set to 'production'\nconst gmailIngestionMode = String(gmailSettings.gmail_ingestion_mode || 'shadow').toLowerCase();\nconst isShadowMode = gmailIngestionMode !== 'production';\n\nlet rawItems = [];\ntry { rawItems = $('Fetch Candidate Bank Emails (Read-Only)').all(); } catch (e) {}\nif (!rawItems || rawItems.length === 0 || (rawItems.length === 1 && Object.keys(rawItems[0].json || {}).length === 0)) {\n  try { rawItems = $('Receive Synthetic Email Input').all(); } catch (e) {}\n}\nif (!rawItems || rawItems.length === 0) return [];\n\n// Build Gmail message-ID dedup set from existing transactions (WF-04 remains authoritative for cross-source dedup)\nlet existingTx = [];\ntry {\n  existingTx = $('Load Processed Gmail Records').all().map(i => i.json).filter(r => r && (r.source_record_id || r.source_message_id));\n} catch (e) {\n  existingTx = [];\n}\nconst seenGmailRecordIds = new Set();\nconst seenGmailMsgIds = new Set();\nfor (const t of existingTx) {\n  if (t.source_record_id && String(t.source_record_id).startsWith('gmail:')) {\n    seenGmailRecordIds.add(String(t.source_record_id));\n    seenGmailMsgIds.add(String(t.source_record_id).slice(6));\n  }\n  if (t.source_message_id) seenGmailMsgIds.add(String(t.source_message_id));\n}\n\n// Sensitive-data masking aligned with WF-04 (IBANs, spaced/unspaced card numbers, contract/account/SEPA refs)\nfunction maskSensitive(str) {\n  if (!str) return '';\n  return String(str)\n    .replace(/\\b([A-Z]{2}\\d{2})(?:[ ]?[A-Z0-9*]{4}){2,7}(?:[ ]?[A-Z0-9*]{1,4})?\\b/g, (m) => {\n      const c = m.replace(/\\s+/g, '');\n      return c.slice(0, 4) + ' **** **** **** ' + c.slice(-4);\n    })\n    .replace(/(Kartennr\\.?\\s*)(\\d[\\d\\s-]{10,20}\\d)/gi, (_, pfx, num) => pfx + '**** **** **** ' + num.replace(/\\D/g, '').slice(-4))\n    .replace(/\\b(?:\\d{4}[\\s-]?){3}\\d{1,7}\\b/g, (m) => {\n      const d = m.replace(/\\D/g, '');\n      return d.length >= 13 ? ('**** **** **** ' + d.slice(-4)) : m;\n    })\n    .replace(/(Vertr-?Kontonr\\.?\\s*|Kontonr\\.?\\s*|Beitragsnr\\.?\\s*|Kunden-?Nr\\.?\\s*|Account\\s*No\\.?\\s*[:#]?\\s*)(\\d{4,16})/gi, (_, pfx, num) => pfx + '****' + num.slice(-4))\n    .replace(/(KREF:|MREF:|CRED:|KREF\\+|MREF\\+|CRED\\+|EREF\\+)([^\\s|;,]+)/gi, '$1[REDACTED]')\n    .replace(/uid=[^&\\s\"']+/gi, 'uid=[REDACTED]')\n    .replace(/\\b\\d{10,20}\\b/g, (m) => '****' + m.slice(-4));\n}\n\nfunction decodeHtmlEntities(str) {\n  if (!str) return '';\n  const named = {\n    nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '\"', apos: \"'\", euro: 'EUR',\n    uuml: 'ü', ouml: 'ö', auml: 'ä', Uuml: 'Ü', Ouml: 'Ö', Auml: 'Ä', szlig: 'ß',\n    bdquo: '„', ldquo: '“', rdquo: '”', sbquo: '‚', lsquo: '‘', rsquo: '’',\n    laquo: '«', raquo: '»', ndash: '-', mdash: '-'\n  };\n  return String(str)\n    .replace(/&([a-zA-Z]+);/g, (m, k) => (named[k] !== undefined ? named[k] : m))\n    .replace(/&#(\\d+);/g, (_, n) => String.fromCharCode(Number(n)))\n    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));\n}\n\nfunction htmlToPlainText(html) {\n  if (!html) return '';\n  return decodeHtmlEntities(\n    String(html)\n      .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n      .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n      .replace(/<br\\s*\\/?>/gi, '\\n')\n      .replace(/<\\/(p|div|tr|li|h[1-6])>/gi, '\\n')\n      .replace(/<\\/t[dh]>/gi, ' : ')\n      .replace(/<[^>]+>/g, ' ')\n  )\n    .replace(/[ \\t]+/g, ' ')\n    .replace(/\\n\\s*\\n+/g, '\\n')\n    .trim();\n}\n\nconst MONTHS = {\n  jan: '01', january: '01', januar: '01',\n  feb: '02', february: '02', februar: '02',\n  mar: '03', march: '03', märz: '03', maerz: '03', mrz: '03',\n  apr: '04', april: '04',\n  may: '05', mai: '05',\n  jun: '06', june: '06', juni: '06',\n  jul: '07', july: '07', juli: '07',\n  aug: '08', august: '08',\n  sep: '09', sept: '09', september: '09',\n  oct: '10', october: '10', okt: '10', oktober: '10',\n  nov: '11', november: '11',\n  dec: '12', december: '12', dez: '12', dezember: '12'\n};\n\nfunction validYmd(y, m, d) {\n  const yn = Number(y), mn = Number(m), dn = Number(d);\n  if (yn < 2000 || yn > 2100 || mn < 1 || mn > 12 || dn < 1 || dn > 31) return null;\n  const dt = new Date(Date.UTC(yn, mn - 1, dn));\n  if (dt.getUTCFullYear() !== yn || dt.getUTCMonth() + 1 !== mn || dt.getUTCDate() !== dn) return null;\n  return String(yn).padStart(4, '0') + '-' + String(mn).padStart(2, '0') + '-' + String(dn).padStart(2, '0');\n}\n\nfunction validTime(h, m, s) {\n  const hn = Number(h), mn = Number(m), sn = s != null ? Number(s) : 0;\n  if (hn < 0 || hn > 23 || mn < 0 || mn > 59 || sn < 0 || sn > 59) return null;\n  return String(hn).padStart(2, '0') + ':' + String(mn).padStart(2, '0') + ':' + String(sn).padStart(2, '0');\n}\n\nfunction parseDateToken(str) {\n  if (!str) return null;\n  const s = String(str).trim();\n  let m = s.match(/\\b(\\d{4})-(\\d{2})-(\\d{2})\\b/);\n  if (m) return validYmd(m[1], m[2], m[3]);\n  m = s.match(/\\b(\\d{1,2})[\\.\\/-](\\d{1,2})[\\.\\/-](\\d{4})\\b/);\n  if (m) return validYmd(m[3], m[2], m[1]);\n  m = s.match(/\\b(\\d{1,2})\\.?\\s+(jan(?:uar|uary)?|feb(?:ruar|ruary)?|m[äa]rz|mar(?:ch)?|mrz|apr(?:il)?|ma[iy]|jun[ei]?|jul[iy]?|aug(?:ust)?|sep(?:t|tember)?|o[ck]t(?:ober)?|nov(?:ember)?|de[cz](?:ember)?)\\s+(\\d{4})\\b/i);\n  if (m) {\n    const mon = MONTHS[m[2].toLowerCase()];\n    if (mon) return validYmd(m[3], mon, m[1]);\n  }\n  m = s.match(/\\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\s+(\\d{1,2}),?\\s+(\\d{4})\\b/i);\n  if (m) {\n    const mon = MONTHS[m[1].toLowerCase()];\n    if (mon) return validYmd(m[3], mon, m[2]);\n  }\n  return null;\n}\n\nfunction extractEmbeddedDateTime(text) {\n  if (!text) return { date: null, time: null };\n  let m = text.match(/\\b(\\d{2})-(\\d{2})-(\\d{4})T(\\d{2}):(\\d{2})(?::(\\d{2}))?\\b/);\n  if (m) {\n    const d = validYmd(m[3], m[2], m[1]);\n    const t = validTime(m[4], m[5], m[6] || '00');\n    if (d && t) return { date: d, time: t };\n  }\n  m = text.match(/\\b(\\d{4})-(\\d{2})-(\\d{2})[T\\s]+(?:um\\s+|at\\s+)?(\\d{2}):(\\d{2})(?::(\\d{2}))?\\b/i);\n  if (m) {\n    const d = validYmd(m[1], m[2], m[3]);\n    const t = validTime(m[4], m[5], m[6] || '00');\n    if (d && t) return { date: d, time: t };\n  }\n  m = text.match(/\\b(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4})\\s*(?:um\\s+|at\\s+|,\\s*)?(\\d{2}):(\\d{2})(?::(\\d{2}))?(?:\\s*Uhr)?\\b/i);\n  if (m) {\n    const d = validYmd(m[3], m[2], m[1]);\n    const t = validTime(m[4], m[5], m[6] || '00');\n    if (d && t) return { date: d, time: t };\n  }\n  return { date: null, time: null };\n}\n\nfunction parseLocaleAmount(rawNum) {\n  if (!rawNum) return null;\n  let s = String(rawNum).trim().replace(/\\s+/g, '');\n  let sign = null;\n  if (s.startsWith('-')) { sign = '-'; s = s.slice(1); }\n  else if (s.startsWith('+')) { sign = '+'; s = s.slice(1); }\n  else if (s.endsWith('-')) { sign = '-'; s = s.slice(0, -1); }\n  else if (s.endsWith('+')) { sign = '+'; s = s.slice(0, -1); }\n\n  const hasComma = s.includes(',');\n  const hasDot = s.includes('.');\n  let normalized = s;\n  if (hasComma && hasDot) {\n    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {\n      normalized = s.replace(/\\./g, '').replace(',', '.');\n    } else {\n      normalized = s.replace(/,/g, '');\n    }\n  } else if (hasComma) {\n    if (/,\\d{1,2}$/.test(s)) normalized = s.replace(',', '.');\n    else normalized = s.replace(/,/g, '');\n  } else if (hasDot) {\n    if (!/\\.\\d{1,2}$/.test(s) && /\\.\\d{3}$/.test(s)) normalized = s.replace(/\\./g, '');\n  }\n  const val = Number(normalized);\n  if (!Number.isFinite(val) || val <= 0) return null;\n  return { amount: Math.round(val * 100) / 100, sign };\n}\n\nfunction normCurrency(c) {\n  const s = String(c || '').trim().toUpperCase();\n  if (s === '€' || s === 'EURO') return 'EUR';\n  if (s === '$') return 'USD';\n  if (s === '£') return 'GBP';\n  return /^[A-Z]{3}$/.test(s) ? s : 'EUR';\n}\n\nfunction extractLabeledField(lines, labelRegex) {\n  for (const line of lines) {\n    const m = line.match(labelRegex);\n    if (m && m[1] && m[1].trim()) return m[1].trim();\n  }\n  return '';\n}\n\nfunction parseDeutscheBankEmail(j, fromStr, subject, msgId) {\n  const rawText = String(j.text || j.textPlain || '').trim();\n  const rawHtml = String(j.html || j.textHtml || j.textAsHtml || '').trim();\n  const snippet = String(j.snippet || '').trim();\n  const plainHasMojibake = /[\\uFFFD]|ï¿½/.test(rawText);\n  // Deutsche Bank InfoServices plain text often contains ISO-8859-1 mojibake while HTML has clean UTF-8\n  const body = (rawHtml && (!rawText || plainHasMojibake))\n    ? htmlToPlainText(rawHtml)\n    : (rawText || htmlToPlainText(rawHtml) || snippet);\n  const fullText = subject + '\\n' + body;\n  const lines = body.split(/\\r?\\n/).map(l => l.trim()).filter(Boolean);\n\n  // Guard: require Deutsche Bank sender OR explicit Deutsche Bank transaction alert subject\n  const isDbSender = /@(?:[a-z0-9-]+\\.)?(?:db\\.com|db\\.de|deutsche-bank\\.de|deutsche-bank\\.com)\\b/i.test(fromStr);\n  const isDbAlertSubject = /\\b(betragsbuchung|kontowecker|umsatzbenachrichtigung|kontobewegung|account\\s+alert|transaction\\s+notification|account\\s+movement|debit\\s+notification|credit\\s+notification)\\b/i.test(subject);\n  if (!isDbSender && !isDbAlertSubject) {\n    return { matched: false, status: 'skipped_unrecognized_provider', reason: 'Sender and subject do not match Deutsche Bank transaction notifications.' };\n  }\n\n  // Guard: explicitly reject daily balance alerts (same sender as Betragsbuchung!)\n  if (/kontostands-?information|kontostand\\s+ihres\\s+kontos|aktueller\\s+kontostand|account\\s+balance\\s+information/i.test(subject + ' ' + body.slice(0, 600))) {\n    return { matched: false, status: 'skipped_balance_notification', reason: 'Daily balance notification (Kontostands-Information), not a transaction.' };\n  }\n\n  // Guard: reject non-transaction Deutsche Bank emails (Postfach, KontoSensor summaries, OTP, security, marketing)\n  if (/\\b(einmalpasswort|photoTAN|passwort|password\\s+reset|newsletter|postbox|digitales\\s+postfach|digitalen\\s+postfach|kontoauszug\\s+liegt\\s+bereit|new\\s+document\\s+in\\s+your\\s+mailbox|bewerbung|kontosensor|monatliche\\s+zusammenfassung|altersvorsorge|perspektiven|geburtstag|bewerten\\s+sie\\s+uns|umstellung\\s+von\\s+online-banking)\\b/i.test(subject + ' ' + body.slice(0, 450))) {\n    return { matched: false, status: 'skipped_non_transaction_email', reason: 'Non-transaction Deutsche Bank notification (Postfach/KontoSensor/security/marketing).' };\n  }\n\n  const emailDateHeader = j.date || j.headers?.date || (j.internalDate ? new Date(Number(j.internalDate)).toISOString() : null);\n  let emailCalendarDate = null;\n  if (emailDateHeader) {\n    const parsedEmailDt = new Date(emailDateHeader);\n    if (!isNaN(parsedEmailDt.getTime())) {\n      emailCalendarDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' }).format(parsedEmailDt);\n    }\n  }\n\n  // ==================== BRANCH 1: Verified Real Deutsche Bank InfoServices \"Betragsbuchung\" Format ====================\n  // Real example: \"es wurde eine Abbuchung in Höhe von 1,65 EUR am 22.12.2026, 06:00:48 Uhr auf Ihrem Konto „AktivKonto“ mit der IBAN DE02**************5000 ausgeführt.\"\n  // Credit example: \"es wurde eine Gutschrift in Höhe von 130,00 EUR am 20.12.2026, 21:41:03 Uhr auf Ihrem Konto „AktivKonto“ mit der IBAN DE02**************5000 ausgeführt.\"\n  const compactBody = body.replace(/\\s+/g, ' ');\n  const infoMatch = compactBody.match(\n    /es\\s+wurde\\s+eine\\s+(Abbuchung|Gutschrift|Belastung|Lastschrift|Einzahlung|Eingang|Auszahlung)\\s+in\\s+H[^\\s]{1,3}he\\s+von\\s+(\\d{1,3}(?:\\.\\d{3})*,\\d{2}|\\d+,\\d{2})\\s*(EUR|USD|GBP|CHF|€)\\s+am\\s+(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4}),?\\s*(\\d{2}):(\\d{2})(?::(\\d{2}))?\\s*Uhr\\s+auf\\s+Ihrem\\s+Konto\\s+[„\"‚'»«\\uFFFD]?([^\"“”'’«»\\uFFFD]{1,60}?)[“\"’'«»\\uFFFD]?\\s+mit\\s+der\\s+IBAN\\s+([A-Z]{2}\\d{2}[A-Z0-9*\\s]{6,30})\\s*ausgef/i\n  );\n  if (infoMatch) {\n    const txWord = infoMatch[1];\n    const amtParsed = parseLocaleAmount(infoMatch[2]);\n    const currency = normCurrency(infoMatch[3]);\n    const txDate = validYmd(infoMatch[6], infoMatch[5], infoMatch[4]);\n    const txTime = validTime(infoMatch[7], infoMatch[8], infoMatch[9] || '00');\n    const ownAccountLabel = infoMatch[10].trim() || 'Deutsche Bank Konto';\n    const ownIbanMasked = maskSensitive(infoMatch[11].replace(/\\s+/g, ''));\n\n    if (!amtParsed || !txDate) {\n      return { matched: false, status: 'skipped_malformed_infoservices', reason: 'Deutsche Bank InfoServices alert had invalid amount or date.' };\n    }\n\n    const txWordLower = txWord.toLowerCase();\n    const direction = /^(gutschrift|einzahlung|eingang)$/.test(txWordLower) ? 'credit' : 'debit';\n    const displayWord = direction === 'credit' ? 'Kontoeingang' : 'Abbuchung';\n    const ddmmyyyy = `${String(infoMatch[4]).padStart(2, '0')}.${String(infoMatch[5]).padStart(2, '0')}.${infoMatch[6]}`;\n    // Include factual booking timestamp so distinct same-day same-amount alerts keep unique fingerprints in WF-04\n    const cleanDesc = `DB InfoServices ${displayWord} ${ddmmyyyy} ${txTime} (${ownAccountLabel})`;\n\n    return {\n      matched: true,\n      normalized: {\n        readyForEngine: true,\n        gmail_ingestion_mode: gmailIngestionMode,\n        shadow_mode: isShadowMode,\n        readyForProductionCommit: !isShadowMode,\n        adapterStatus: 'parsed_deutsche_bank_infoservices_de',\n        source_channel: 'gmail',\n        source_provider: 'deutsche_bank_de',\n        source_record_id: 'gmail:' + msgId,\n        source_message_id: msgId,\n        source_item_id: msgId,\n        payment_direction: direction,\n        amount: amtParsed.amount,\n        currency,\n        transaction_date: txDate,\n        transaction_time: txTime,\n        booking_date: txDate,\n        value_date: null,\n        counterparty_name: null,\n        counterparty_iban: null,\n        counterparty_bic: null,\n        description: cleanDesc,\n        payment_reference: null,\n        payment_method: 'bank_booking',\n        own_account_label: ownAccountLabel,\n        raw_metadata: {\n          parser_locale: 'de',\n          template: 'deutsche_bank_infoservices_betragsbuchung',\n          date_source: 'infoservices_booking_timestamp',\n          alert_type: displayWord,\n          own_account_label: ownAccountLabel,\n          own_account_iban_masked: ownIbanMasked,\n          subject_masked: maskSensitive(subject).slice(0, 180),\n          from_masked: maskSensitive(fromStr).slice(0, 120),\n          gmail_date: emailCalendarDate\n        }\n      }\n    };\n  }\n\n  // ==================== BRANCH 2: Detailed DE/EN Kontowecker / Umsatzbenachrichtigung / Account Alert ====================\n  const locale = /\\b(betragsbuchung|kontowecker|umsatzbenachrichtigung|belastung|abbuchung|gutschrift|empfänger|empfaenger|verwendungszweck|buchungstag|betrag|wertstellung)\\b/i.test(fullText) ? 'de' : 'en';\n\n  // 1. Extract Amount & Currency\n  let amtResult = null;\n  let currency = 'EUR';\n  const amountLine = extractLabeledField(lines, /^(?:Betrag|Umsatz(?:betrag)?|Transaktionsbetrag|Amount|Transaction\\s*Amount|Summe)\\s*[:\\-]\\s*(.+)$/i);\n  const amtCandidates = [amountLine, subject, body].filter(Boolean);\n\n  for (const src of amtCandidates) {\n    let m = src.match(/([+-]?\\s*\\d{1,3}(?:[.,]\\d{3})*[.,]\\d{2}|[+-]?\\s*\\d+[.,]\\d{2})\\s*(EUR|USD|GBP|CHF|€|\\$|£)/i);\n    if (m) {\n      const p = parseLocaleAmount(m[1]);\n      if (p) { amtResult = p; currency = normCurrency(m[2]); break; }\n    }\n    m = src.match(/(EUR|USD|GBP|CHF|€|\\$|£)\\s*([+-]?\\s*\\d{1,3}(?:[.,]\\d{3})*[.,]\\d{2}|[+-]?\\s*\\d+[.,]\\d{2})/i);\n    if (m) {\n      const p = parseLocaleAmount(m[2]);\n      if (p) { amtResult = p; currency = normCurrency(m[1]); break; }\n    }\n  }\n\n  if (!amtResult) {\n    return { matched: false, status: 'skipped_no_transaction_amount', reason: 'No valid transaction amount/currency found in Deutsche Bank email.' };\n  }\n\n  // 2. Determine Debit / Credit Direction (never silently guess)\n  const dirText = (subject + ' ' + lines.slice(0, 12).join(' ')).toLowerCase();\n  const hasDebitKw = /\\b(belastung|abbuchung|ausgang|lastschrift|kartenzahlung|karteneinsatz|auszahlung|überweisung\\s+an|ueberweisung\\s+an|soll|debit|debited|charge|charged|payment\\s+to|withdrawal|outgoing|direct\\s+debit|card\\s+payment)\\b/i.test(dirText);\n  const hasCreditKw = /\\b(gutschrift|eingang|gutgeschrieben|erstattung|rückerstattung|rueckerstattung|haben|credit|credited|incoming|received|deposit|refund)\\b/i.test(dirText);\n\n  let direction = null;\n  if (amtResult.sign === '-') direction = 'debit';\n  else if (amtResult.sign === '+') direction = 'credit';\n  else if (hasDebitKw && !hasCreditKw) direction = 'debit';\n  else if (hasCreditKw && !hasDebitKw) direction = 'credit';\n\n  if (!direction) {\n    return { matched: false, status: 'skipped_ambiguous_direction', reason: 'Could not reliably determine debit vs credit direction from email.' };\n  }\n\n  // 3. Extract Counterparty / Merchant, Reference, Purpose, Payment Method\n  const counterpartyRaw = extractLabeledField(lines, /^(?:Empfänger|Empfaenger|Begünstigter|Beguenstigter|Zahlungsempfänger|Zahlungsempfaenger|Auftraggeber|Absender|Händler|Haendler|Geschäftspartner|Recipient|Payee|Beneficiary|Merchant|Counterparty|Sender|Payer|From|To)\\s*[:\\-]\\s*(.+)$/i);\n  const purposeRaw = extractLabeledField(lines, /^(?:Verwendungszweck|Zahlungsreferenz|Buchungstext|Zweck|Referenz|Purpose|Reference|Payment\\s*Reference|Description|Details|Memo)\\s*[:\\-]\\s*(.+)$/i);\n  const txTypeRaw = extractLabeledField(lines, /^(?:Umsatzart|Buchungsart|Zahlungsart|Transaction\\s*Type|Payment\\s*Method|Type)\\s*[:\\-]\\s*(.+)$/i);\n\n  let paymentMethod = 'unknown';\n  const pmText = (txTypeRaw + ' ' + subject + ' ' + body.slice(0, 600)).toLowerCase();\n  if (/\\b(geldautomat|bargeldauszahlung|atm|cash\\s+withdrawal)\\b/i.test(pmText)) paymentMethod = 'atm_cash';\n  else if (/\\b(abrechnung\\s+karte|kartenzahlung|debitkarte|kreditkarte|girocard|ec-karte|card\\s+payment|visa|mastercard|pos)\\b/i.test(pmText)) paymentMethod = 'card';\n  else if (/\\b(lastschrift|einzug|direct\\s+debit|sepa-lastschrift)\\b/i.test(pmText)) paymentMethod = 'direct_debit';\n  else if (/\\b(überweisung|ueberweisung|sepa\\s+transfer|bank\\s+transfer|wire\\s+transfer|echtzeitüberweisung)\\b/i.test(pmText)) paymentMethod = 'sepa_transfer';\n\n  // Extract counterparty IBAN / BIC (never treat user's own account line as counterparty IBAN)\n  let counterpartyIban = '';\n  let counterpartyBic = '';\n  for (const line of lines) {\n    if (/\\b(ihre[mns]?\\s+konto|meine[mns]?\\s+konto|konto\\s+nr|your\\s+account|own\\s+account|account\\s+holder)\\b/i.test(line)) continue;\n    if (!counterpartyIban && /\\b(?:Empfänger-?IBAN|Auftraggeber-?IBAN|Gegenkonto|Recipient\\s*IBAN|Sender\\s*IBAN|Counterparty\\s*IBAN|IBAN)\\b/i.test(line)) {\n      const im = line.match(/\\b([A-Z]{2}\\d{2}(?:\\s?[A-Z0-9]{4}){2,7}(?:\\s?[A-Z0-9]{1,4})?)\\b/);\n      if (im) counterpartyIban = im[1].replace(/\\s+/g, '');\n    }\n    if (!counterpartyBic && /\\bBIC\\b/i.test(line)) {\n      const bm = line.match(/\\b([A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)\\b/);\n      if (bm && bm[1] !== 'BIC') counterpartyBic = bm[1];\n    }\n  }\n\n  // 4. Date & Time Extraction (Established Expense Analyzer Rules — NEVER invent transaction_time!)\n  const bookingLine = extractLabeledField(lines, /^(?:Buchungstag|Buchungsdatum|Gebucht\\s+am|Booking\\s*Date|Booked\\s*on)\\s*[:\\-]\\s*(.+)$/i);\n  const valueLine = extractLabeledField(lines, /^(?:Wertstellung|Valuta(?:datum)?|Value\\s*Date)\\s*[:\\-]\\s*(.+)$/i);\n  const txDateLine = extractLabeledField(lines, /^(?:Transaktionsdatum|Umsatzdatum|Zeitpunkt|Datum\\/Uhrzeit|Datum|Transaction\\s*Date|Date\\/Time|Date)\\s*[:\\-]\\s*(.+)$/i);\n\n  const bookingDate = parseDateToken(bookingLine);\n  const valueDate = parseDateToken(valueLine);\n\n  let txDt = extractEmbeddedDateTime(txDateLine);\n  if (!txDt.date) txDt = extractEmbeddedDateTime(purposeRaw);\n  if (!txDt.date) txDt = extractEmbeddedDateTime(body);\n\n  let explicitTxDateOnly = txDt.date || parseDateToken(txDateLine);\n\n  let transactionDate = null;\n  let transactionTime = null;\n  let dateSource = 'email_date_fallback';\n\n  if (txDt.date && txDt.time) {\n    transactionDate = txDt.date;\n    transactionTime = txDt.time;\n    dateSource = 'embedded_datetime';\n  } else if (explicitTxDateOnly) {\n    transactionDate = explicitTxDateOnly;\n    transactionTime = null;\n    dateSource = 'explicit_tx_date_no_time';\n  } else if (bookingDate) {\n    transactionDate = bookingDate;\n    transactionTime = null;\n    dateSource = 'booking_date_fallback';\n  } else if (valueDate) {\n    transactionDate = valueDate;\n    transactionTime = null;\n    dateSource = 'value_date_fallback';\n  } else if (emailCalendarDate) {\n    transactionDate = emailCalendarDate;\n    transactionTime = null;\n    dateSource = 'email_date_fallback';\n  }\n\n  if (!transactionDate) {\n    return { matched: false, status: 'skipped_no_date', reason: 'No valid transaction, booking, or email date could be extracted.' };\n  }\n\n  const cleanDescription = maskSensitive(purposeRaw || [txTypeRaw, counterpartyRaw].filter(Boolean).join(' - ') || subject).slice(0, 500);\n  const cleanRef = maskSensitive(purposeRaw || '').slice(0, 240);\n  const cleanCp = maskSensitive(counterpartyRaw || '').slice(0, 160);\n\n  return {\n    matched: true,\n    normalized: {\n      readyForEngine: true,\n      gmail_ingestion_mode: gmailIngestionMode,\n      shadow_mode: isShadowMode,\n      readyForProductionCommit: !isShadowMode,\n      adapterStatus: 'parsed_deutsche_bank_' + locale,\n      source_channel: 'gmail',\n      source_provider: 'deutsche_bank_de',\n      source_record_id: 'gmail:' + msgId,\n      source_message_id: msgId,\n      source_item_id: msgId,\n      payment_direction: direction,\n      amount: amtResult.amount,\n      currency,\n      transaction_date: transactionDate,\n      transaction_time: transactionTime,\n      booking_date: bookingDate || transactionDate,\n      value_date: valueDate || null,\n      counterparty_name: cleanCp || null,\n      counterparty_iban: counterpartyIban || null,\n      counterparty_bic: counterpartyBic || null,\n      description: cleanDescription,\n      payment_reference: cleanRef || null,\n      payment_method: paymentMethod,\n      own_account_label: 'Deutsche Bank Girokonto',\n      raw_metadata: {\n        parser_locale: locale,\n        template: 'deutsche_bank_detailed_' + locale,\n        date_source: dateSource,\n        umsatzart: txTypeRaw || null,\n        subject_masked: maskSensitive(subject).slice(0, 180),\n        from_masked: maskSensitive(fromStr).slice(0, 120),\n        gmail_date: emailCalendarDate\n      }\n    }\n  };\n}\n\nconst outputs = [];\nconst seenInBatch = new Set();\n\nfor (const item of rawItems) {\n  const j = item.json || {};\n  if (!j.id && !j.syntheticTest && !j.subject && !j.text) continue;\n\n  const fromStr = String(j.from?.text || j.from || j.headers?.from || j.From || '');\n  const subject = String(j.subject || j.headers?.subject || j.Subject || '');\n  const msgId = String(j.id || j.messageId || (j.syntheticTest ? ('synth_' + Date.now()) : '')).trim();\n  const gmailRecId = msgId ? ('gmail:' + msgId) : '';\n\n  // 1. Pre-existing synthetic normalizedTransaction passthrough (backward compatible)\n  if (j.syntheticTest === true && j.normalizedTransaction) {\n    const tx = j.normalizedTransaction;\n    const recId = tx.source_record_id || gmailRecId;\n    if (seenGmailRecordIds.has(recId) || seenInBatch.has(recId)) {\n      outputs.push({ json: { readyForEngine: false, adapterStatus: 'skipped_already_ingested_gmail_id', source_record_id: recId, source_message_id: msgId } });\n      continue;\n    }\n    seenInBatch.add(recId);\n    outputs.push({\n      json: {\n        readyForEngine: true,\n        gmail_ingestion_mode: gmailIngestionMode,\n        shadow_mode: isShadowMode,\n        readyForProductionCommit: !isShadowMode,\n        adapterStatus: 'parsed_synthetic_test',\n        ...tx,\n        source_channel: 'gmail',\n        source_provider: tx.source_provider || 'deutsche_bank_de',\n        source_message_id: msgId || tx.source_message_id || null,\n        source_item_id: msgId || tx.source_item_id || null,\n        source_record_id: recId\n      }\n    });\n    continue;\n  }\n\n  // 2. Gmail message-ID deduplication (fast skip before WF-04; WF-04 stays authoritative for cross-source dedup)\n  if (msgId && (seenGmailMsgIds.has(msgId) || seenGmailRecordIds.has(gmailRecId) || seenInBatch.has(gmailRecId))) {\n    outputs.push({\n      json: {\n        readyForEngine: false,\n        adapterStatus: 'skipped_already_ingested_gmail_id',\n        source_record_id: gmailRecId,\n        source_message_id: msgId,\n        subject: maskSensitive(subject)\n      }\n    });\n    continue;\n  }\n\n  // 3. Parse German or English Deutsche Bank transaction notification email\n  const parsed = parseDeutscheBankEmail(j, fromStr, subject, msgId || ('no_id_' + outputs.length));\n  if (parsed.matched) {\n    if (gmailRecId) seenInBatch.add(gmailRecId);\n    outputs.push({ json: parsed.normalized });\n  } else {\n    outputs.push({\n      json: {\n        readyForEngine: false,\n        adapterStatus: parsed.status,\n        reason: parsed.reason,\n        source_message_id: msgId,\n        from: maskSensitive(fromStr),\n        subject: maskSensitive(subject)\n      }\n    });\n  }\n}\n\nreturn outputs;\n"
+      }
+    },
+    {
+      "id": "5755a7e6-82a4-4d76-84f0-41e83ec23373",
+      "name": "Keep Only Verified Parsed Transactions",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.4,
+      "position": [
+        1000,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.readyForEngine }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "ab3e6859-2958-4113-80e9-2ddd61610218",
+      "name": "Run Investigation Engine",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1240,
+        300
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "6ZyN9tdu1uq4f8cU",
+          "cachedResultName": "WF-04 — Transaction Investigation Engine"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "fdfe2160-afc3-4fd1-9edc-1260cb7b0e05",
+      "name": "Load Gmail Ingestion Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        640,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SETTINGS_TABLE_ID",
+          "cachedResultName": "settings"
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "9de3886e-5ee2-4c86-9e23-ce4bc45c35a9",
+      "name": "Production Commit Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1220,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.readyForProductionCommit }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "e8efe085-1aec-411a-92bb-63dec855fde3",
+      "name": "Shadow Validation Output (No DB Commit)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        440
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all().map(i => i.json);\nreturn items.map(x => ({\n  json: {\n    mode: 'shadow_validation_only',\n    gmail_ingestion_mode: x.gmail_ingestion_mode || 'shadow',\n    committed_to_wf04: false,\n    adapterStatus: x.adapterStatus,\n    template: x.raw_metadata?.template || null,\n    source_record_id: x.source_record_id,\n    payment_direction: x.payment_direction,\n    amount: x.amount,\n    currency: x.currency,\n    transaction_date: x.transaction_date,\n    transaction_time: x.transaction_time,\n    booking_date: x.booking_date,\n    value_date: x.value_date ?? null,\n    own_account_label: x.own_account_label || null,\n    description: x.description || null,\n    has_counterparty: Boolean(x.counterparty_name),\n    has_reference: Boolean(x.payment_reference),\n    has_counterparty_iban: Boolean(x.counterparty_iban),\n    parser_locale: x.raw_metadata?.parser_locale || null,\n    date_source: x.raw_metadata?.date_source || null\n  }\n}));\n"
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Gmail Sync": {
+      "main": [
+        [
+          {
+            "node": "Fetch Candidate Bank Emails (Read-Only)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Gmail Sync": {
+      "main": [
+        [
+          {
+            "node": "Fetch Candidate Bank Emails (Read-Only)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Candidate Bank Emails (Read-Only)": {
+      "main": [
+        [
+          {
+            "node": "Load Processed Gmail Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive Synthetic Email Input": {
+      "main": [
+        [
+          {
+            "node": "Load Processed Gmail Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Processed Gmail Records": {
+      "main": [
+        [
+          {
+            "node": "Load Gmail Ingestion Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route to Email Provider Adapter": {
+      "main": [
+        [
+          {
+            "node": "Keep Only Verified Parsed Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep Only Verified Parsed Transactions": {
+      "main": [
+        [
+          {
+            "node": "Production Commit Allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Gmail Ingestion Settings": {
+      "main": [
+        [
+          {
+            "node": "Route to Email Provider Adapter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Production Commit Allowed?": {
+      "main": [
+        [
+          {
+            "node": "Run Investigation Engine",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Shadow Validation Output (No DB Commit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Europe/Berlin",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "bxArCa18NQexY3SX",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "pinData": {}
+}
